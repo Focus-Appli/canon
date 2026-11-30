@@ -4578,7 +4578,7 @@ function getPendingSummary() {
 }
 
 function getLastSyncLabel() {
-  var ts = localStorage.getItem('last_sync_ok') || localStorage.getItem('last_import');
+  var ts = localStorage.getItem(PFX + 'last_sync_ok') || localStorage.getItem(PFX + 'last_import');
   if (!ts) return 'Jamais synchronis\u00e9';
   var d = new Date(ts);
   var diff = Math.round((Date.now() - d.getTime()) / 60000);
@@ -4704,8 +4704,8 @@ function renderQuizList() {
         <div style="margin-top:6px"><span class="tag">${results.length} passages</span> ${results.length>0?`<span class="tag" style="margin-left:4px">${Math.round(passed/results.length*100)}% réussite</span>`:''}</div>
       </div>
       <div class="quiz-card-actions">
-        <button class="btn-icon" onclick="editQuiz('${q.id}')" title="Modifier">✏️</button>
-        <button class="btn-icon danger" onclick="deleteQuiz('${q.id}')" title="Supprimer">🗑️</button>
+        <button class="btn-icon" onclick="editQuiz(${jsq(q.id)})" title="Modifier">✏️</button>
+        <button class="btn-icon danger" onclick="deleteQuiz(${jsq(q.id)})" title="Supprimer">🗑️</button>
       </div>
     </div>`;
   }).join('');
@@ -4972,7 +4972,7 @@ function onCDSSectorChange() {
     return;
   }
   c.innerHTML = quizList.map(q => `
-    <div class="quiz-card fade-up" onclick="startQuiz('${q.id}')">
+    <div class="quiz-card fade-up" onclick="startQuiz(${jsq(q.id)})">
       <div class="quiz-card-icon">📝</div>
       <div class="quiz-card-body">
         <div class="quiz-card-title">${escHtml(q.name)}</div>
@@ -5325,7 +5325,7 @@ function nouvelleOffreITO() {
 var COMM_MAX = 15 * 1024 * 1024;
 var COMM_IMG = /^\s*\[image:([\w-]{10,})\]\s*$/;
 function commImageUrl(id) { return 'https://lh3.googleusercontent.com/d/' + id + '=w1200'; }
-function commFichierUrl(id) { return 'https://drive.google.com/file/d/' + id + '/view'; }
+function commFichierUrl(id) { return 'https://drive.google.com/file/d/' + encodeURIComponent(String(id || '')) + '/view'; }
 function commTaille(o) { return o < 1024 * 1024 ? Math.max(1, Math.round(o / 1024)) + ' Ko' : (o / 1024 / 1024).toFixed(1).replace('.', ',') + ' Mo'; }
 function commIcone(mime, nom) {
   var n = String(nom || '').toLowerCase();
@@ -6477,7 +6477,8 @@ function saveFormation() {
 function sauverCommentairePDV(pdvId, text) {
   var pdv = (db.pdvList || []).find(function(p) { return p.id === pdvId; });
   if (!pdv) return;
-  pdv.commentaire = text.trim();
+  if ((pdv.commentaire || '') === String(text || '').trim()) return;   // v19.27 : inchangé
+  pdv.commentaire = String(text || '').trim();
   saveDB();
   showToast('💾 Commentaire sauvegardé');
   apiPost({ action:'updatePDVComment', name:pdv.name, enseigne:pdv.enseigne, secteur:pdv.secteur, commentaire:pdv.commentaire }, { queue:true });
@@ -7260,7 +7261,7 @@ function _isMobile() {
 // ══════════════════════════════════════════════════════════
 // Écrans où un rechargement ferait perdre une saisie en cours :
 // la mise à jour est alors différée jusqu'au retour à l'accueil.
-var SW_BUSY_SCREENS = ['screen-player', 'screen-cds', 'screen-create-quiz', 'screen-rapport-new', 'screen-template-edit', 'screen-formation-edit', 'screen-edit-offres'];
+var SW_BUSY_SCREENS = ['screen-player', 'screen-cds', 'screen-create-quiz', 'screen-rapport-new', 'screen-template-edit', 'screen-formation-edit', 'screen-edit-offres', 'screen-live', 'screen-jeu', 'screen-mes-magasins'];
 var _swReg = null;
 var _swReloading = false;
 var _swPendingReload = false;
@@ -7268,6 +7269,7 @@ var _swLastCheck = 0;
 
 function _swIsBusy() {
   var a = document.querySelector('.screen.active');
+  if (document.getElementById('param-modal')) return true;   // v19.27 : fenêtre de saisie ouverte
   return !!(a && SW_BUSY_SCREENS.indexOf(a.id) !== -1);
 }
 
@@ -7275,7 +7277,7 @@ function safeReload() {
   if (_swReloading) return;
   // Anti-boucle : au maximum un rechargement automatique toutes les 30 s
   try {
-    var last = Number(sessionStorage.getItem('sw_last_reload') || 0);
+    var last = Number(sessionStorage.getItem(PFX + 'sw_last_reload') || 0);
     if (Date.now() - last < 30000) return;
   } catch(e) {}
   if (_swIsBusy()) {
@@ -7286,7 +7288,7 @@ function safeReload() {
     return;
   }
   _swReloading = true;
-  try { sessionStorage.setItem('sw_last_reload', String(Date.now())); } catch(e) {}
+  try { sessionStorage.setItem(PFX + 'sw_last_reload', String(Date.now())); } catch(e) {}
   showToast('🔄 Mise à jour de l\'application...');
   setTimeout(function() { window.location.reload(); }, 800);
 }
@@ -7677,7 +7679,7 @@ function runAutoSync(force) {
   setSyncLabel('Synchro…');
   autoFullSync().then(function() {
     _lastAutoSync = Date.now();
-    try { localStorage.setItem('last_sync_ok', new Date().toISOString()); } catch(e) {}
+    try { localStorage.setItem(PFX + 'last_sync_ok', new Date().toISOString()); } catch(e) {}
     renderHome();
     refreshActiveScreen();
   }).catch(function() {}).then(function() {
@@ -9467,7 +9469,7 @@ function renderSyncCenter() {
   if (_act) _act.textContent = _p.actions;
   document.getElementById('sync-quiz-count').textContent = db.quizzes.length;
 
-  const lastImport = localStorage.getItem('last_import');
+  const lastImport = localStorage.getItem(PFX + 'last_import');
   document.getElementById('sync-last-import').textContent = lastImport
     ? 'Dernière importation : ' + new Date(lastImport).toLocaleDateString('fr-FR', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
     : 'Dernière importation : jamais';
@@ -9766,7 +9768,7 @@ var deletedF = db.deletedFormationIds || [];
   // Always save DB and refresh UI
   ensureDbStructure();
   saveDB();
-  localStorage.setItem('last_import', new Date().toISOString());
+  localStorage.setItem(PFX + 'last_import', new Date().toISOString());
   renderSyncCenter();
   renderHome();
 
@@ -12007,9 +12009,15 @@ function renderConfAlertes() {
   if (!_confAlertes.enCours && navigator.onLine && Date.now() - _confAlertes.t > 600000) {
     _confAlertes.enCours = true;
     var depuis = new Date(Date.now() - 15 * 86400000).toISOString().slice(0, 10);
+    var _confOk = false;
     apiJsonp({ action: 'conformite', depuis: depuis }, { timeout: 30000 }).then(function(res) {
-      if (res && res.status === 'ok') { _confAlertes.lignes = res.lignes || []; _confAlertes.t = Date.now(); }
-    }).catch(function() {}).then(function() { _confAlertes.enCours = false; renderConfAlertes(); });
+      if (res && res.status === 'ok') { _confAlertes.lignes = res.lignes || []; _confOk = true; }
+    }).catch(function() {}).then(function() {
+      // v19.27 : échec = nouvel essai dans 1 min (avant : rappel immédiat, en boucle)
+      _confAlertes.enCours = false;
+      _confAlertes.t = _confOk ? Date.now() : Date.now() - 540000;
+      if (_confOk) renderConfAlertes();
+    });
   }
   var l = confListeAlertes();
   if (!l.length) { wrap.innerHTML = ''; return; }
@@ -12500,7 +12508,7 @@ function renderRapportsList() {
     return;
   }
   c.innerHTML = rapports.map(function(r,i) {
-    var docLink = r.docUrl ? '<a href="' + safeUrl(r.docUrl) + '" target="_blank" class="rapport-open-btn">📄 Ouvrir Google Doc</a>' : '<span style="font-size:12px;color:var(--warning)">⏳ En attente de sync</span>';
+    var docLink = r.docUrl ? '<a href="' + safeUrl(r.docUrl) + '" target="_blank" rel="noopener" class="rapport-open-btn">📄 Ouvrir Google Doc</a>' : '<span style="font-size:12px;color:var(--warning)">⏳ En attente de sync</span>';
     var isOwner = currentAccount && r.cdsId === currentAccount.id;
     var editBtn = isOwner ? '<button class="btn btn-secondary btn-sm" onclick="editRapport(' + jsq(r.id) + ')" style="width:auto;font-size:12px;margin-top:6px">✏️ Modifier</button>' : '';
     var retryBtn = (isOwner && !r.docUrl) ? '<button class="btn btn-primary btn-sm" onclick="retryRapport(' + jsq(r.id) + ')" style="width:auto;font-size:12px;margin-top:6px">🔄 Réessayer la génération</button>' : '';
@@ -12944,7 +12952,7 @@ function renderRefRapportsList() {
 
   c.innerHTML = rapports.map(function(r, i) {
     var docLink = r.docUrl
-      ? '<a href="' + safeUrl(r.docUrl) + '" target="_blank" class="rapport-open-btn" onclick="event.stopPropagation()">📄 Ouvrir</a>'
+      ? '<a href="' + safeUrl(r.docUrl) + '" target="_blank" rel="noopener" class="rapport-open-btn" onclick="event.stopPropagation()">📄 Ouvrir</a>'
       : '<span style="font-size:12px;color:var(--warning)">⏳ Sync requise</span>';
     var deleteBtn = '<button class="btn-icon danger" onclick="event.stopPropagation();deleteRefRapport(' + jsq(r.id) + ')" title="Supprimer" style="margin-left:auto">&#128465;</button>';
     return '<div class="rapport-card fade-up" style="animation-delay:' + (i * 0.04) + 's">' +
@@ -13678,7 +13686,7 @@ function escHtml(str) {
 function eh(v) { return v === null || v === undefined ? '' : escHtml(String(v)); }
 function jsq(v) { return escHtml(JSON.stringify(v === null || v === undefined ? '' : String(v))); }
 function urlOk(u) { return /^https?:\/\//i.test(String(u || '').trim()); }
-function safeUrl(u) { u = String(u || '').trim(); return /^(javascript|vbscript|data):/i.test(u) ? '#' : escHtml(u); }
+function safeUrl(u) { u = String(u || '').trim(); return urlOk(u) ? escHtml(u) : '#'; }
 
 
 </script>
@@ -15577,9 +15585,9 @@ function synCharger(force) {
   apiJsonp({ action: 'syntheseRapports' }, { timeout: 30000, retries: 2 }).then(function(r) {
     if (!r || r.status !== 'ok' || !Array.isArray(r.lignes)) throw new Error((r && r.message) || 'réponse vide');
     _syn.data = r.lignes; _syn.horsLigne = false; _syn.at = Date.now();
-    try { localStorage.setItem('focus_synthese_cache', JSON.stringify({ at: _syn.at, lignes: r.lignes })); } catch (e) {}
+    try { localStorage.setItem(PFX + 'synthese_cache', JSON.stringify({ at: _syn.at, lignes: r.lignes })); } catch (e) {}
   }).catch(function(e) {
-    var c = null; try { c = JSON.parse(localStorage.getItem('focus_synthese_cache') || 'null'); } catch (x) {}
+    var c = null; try { c = JSON.parse(localStorage.getItem(PFX + 'synthese_cache') || 'null'); } catch (x) {}
     _syn.data = c && c.lignes ? c.lignes : synLignesLocales();
     _syn.horsLigne = true;
     if (e && /role|autoris|403/i.test(String(e.message))) showToast('⛔ ' + e.message);
@@ -16204,10 +16212,10 @@ function migrationDateLue() {
   try {
     d = String(P('migrationDate') || '').trim();
     var charge = db && db.parametres && Object.keys(db.parametres).length > 0;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) localStorage.setItem('canon_migration_date', d);
-    else if (charge) { localStorage.removeItem('canon_migration_date'); d = ''; }
-    else d = localStorage.getItem('canon_migration_date') || '';
-  } catch (e) { try { d = localStorage.getItem('canon_migration_date') || ''; } catch (e2) {} }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) localStorage.setItem(PFX + 'migration_date', d);
+    else if (charge) { localStorage.removeItem(PFX + 'migration_date'); d = ''; }
+    else d = localStorage.getItem(PFX + 'migration_date') || '';
+  } catch (e) { try { d = localStorage.getItem(PFX + 'migration_date') || ''; } catch (e2) {} }
   return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
 }
 function migrationAujourdhui() { var n = new Date(); return n.getFullYear() + '-' + ('0' + (n.getMonth() + 1)).slice(-2) + '-' + ('0' + n.getDate()).slice(-2); }
@@ -16655,7 +16663,7 @@ function imgDb() {
   if (_imgDb) return _imgDb;
   _imgDb = new Promise(function(res) {
     try {
-      var r = indexedDB.open('focus-images', 1);
+      var r = indexedDB.open(PFX + 'images', 1);
       r.onupgradeneeded = function() { r.result.createObjectStore('img'); };
       r.onsuccess = function() { res(r.result); };
       r.onerror = function() { res(null); };
