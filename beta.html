@@ -2582,7 +2582,6 @@ function renderTabGrille() {
       if (c.saisie || edition) {
         var jaune = c.saisie ? '#FFF3A0' : (fond || '#fff');
         r += '<td style="' + css + collant + 'background:' + jaune + '"><input data-i="' + i + '" data-ci="' + ci + '" value="' + tEsc(v) + '"' +
-          (tabEstNombre(v) || (c.saisie && tabVide(v)) ? ' inputmode="decimal"' : '') +
           ' onchange="tabCellule(this)" style="width:100%;border:0;background:transparent;padding:7px 6px;font-size:13px;font-family:inherit;color:inherit;outline-offset:-2px" /></td>';
       } else {
         r += '<td style="' + css + collant + 'padding:6px;background:' + (fond || '#fff') + ';color:' + tabTexteSur(fond || 'FFFFFF') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + tEsc(v) + '">' + tEsc(v) + '</td>';
