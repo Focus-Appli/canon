@@ -5725,10 +5725,10 @@ function filtrerMagasinsMail() {
   var pdvs = (db.pdvList || []).filter(function(p) {
     if (p.enseigne !== enseigne) return false;
     if (p.statut && p.statut !== 'actif') return false;
-  var selSecteur = document.getElementById('mail-offres-secteur');
-    var secteurFilter = selSecteur ? selSecteur.value : '';
-    if (secteurFilter) {
-      return p.secteur === secteurFilter;
+    var voitTout = currentAccount && (currentAccount.roles.indexOf('manager') !== -1 || currentAccount.roles.indexOf('admin') !== -1);
+    if (voitTout) {
+      var secteurFilter = document.getElementById('mail-offres-secteur').value;
+      return !secteurFilter || p.secteur === secteurFilter;
     }
     if (currentAccount && currentAccount.sector) {
       return p.secteur === currentAccount.sector;
@@ -16457,11 +16457,17 @@ function ouvrirMailCci(emails, sujetEnc, corpsEnc, delai) {
   var mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
   var lienSans = mobile ? 'mailto:?subject=' + sujetEnc + '&body=' + corpsEnc
                         : 'https://outlook.office365.com/mail/deeplink/compose?subject=' + sujetEnc + '&body=' + corpsEnc;
+  // Ordinateur : un long texte dans le lien Outlook provoque l'erreur Microsoft AADSTS90015
+  var texteACopier = '';
+  if (!mobile && lienSans.length > 1500) {
+    texteACopier = decodeURIComponent(corpsEnc);
+    lienSans = 'https://outlook.office365.com/mail/deeplink/compose?subject=' + sujetEnc;
+  }
   var ouvrir = function(url) {
     if (mobile) { if (delai) setTimeout(function() { window.location.href = url; }, delai); else window.location.href = url; }
     else window.open(url, '_blank');
   };
-  if (!emails.length) { ouvrir(lienSans); return; }
+  if (!emails.length && !texteACopier) { ouvrir(lienSans); return; }
   // v19.30 : liste courte sur téléphone → les adresses vont directement dans Cci
   var lienBcc = 'mailto:?bcc=' + encodeURIComponent(emails.join(',')) + '&subject=' + sujetEnc + '&body=' + corpsEnc;
   if (mobile && lienBcc.length <= 1800) {
@@ -16471,7 +16477,18 @@ function ouvrirMailCci(emails, sujetEnc, corpsEnc, delai) {
   }
   // Liste longue (les applis mail coupent les liens de plus de ~2 000 caractères) ou ordinateur
   // (Outlook Web ne remplit pas la Cci) : copie des adresses par un bouton, puis ouverture du mail
-  window._mailCci = { emails: emails, lien: lienSans, mobile: mobile };
+  window._mailCci = { emails: emails, lien: lienSans, mobile: mobile, texte: texteACopier };
+  if (texteACopier) {
+    ouvrirModalParam(
+      '<div style="font-size:15px;font-weight:700;margin-bottom:6px">✉️ Préparer le mail</div>' +
+      '<div style="font-size:12px;color:var(--dark-gray);line-height:1.6;margin-bottom:12px">Le texte est trop long pour être rempli automatiquement. Suivez les étapes, puis revenez sur cet onglet.</div>' +
+      '<button class="btn btn-primary mb-8" onclick="mailCciOuvrir()">✉️ 1. Ouvrir le mail</button>' +
+      '<button class="btn btn-secondary mb-8" onclick="mailCciCopier(\'texte\')">📋 2. Copier le texte (à coller dans le message)</button>' +
+      (emails.length ? '<button class="btn btn-secondary mb-8" onclick="mailCciCopier()">📋 3. Copier les ' + emails.length + ' adresses (à coller dans Cci)</button>' : '') +
+      '<div id="mailcci-etat" style="font-size:12px;color:var(--dark-gray);line-height:1.5;margin-bottom:10px"></div>' +
+      '<button class="btn btn-secondary" onclick="window._mailCci=null;fermerModalParam()">Terminé</button>');
+    return;
+  }
   ouvrirModalParam(
     '<div style="font-size:15px;font-weight:700;margin-bottom:6px">✉️ ' + emails.length + ' destinataire(s) en Cci</div>' +
     '<div style="font-size:12px;color:var(--dark-gray);line-height:1.6;margin-bottom:12px">' +
@@ -16483,10 +16500,12 @@ function ouvrirMailCci(emails, sujetEnc, corpsEnc, delai) {
     '<div id="mailcci-etat" style="font-size:12px;color:var(--dark-gray);line-height:1.5;margin-bottom:10px"></div>' +
     '<button class="btn btn-secondary" onclick="window._mailCci=null;fermerModalParam()">Fermer</button>');
 }
-function mailCciCopier() {
+function mailCciCopier(quoi) {
   var m = window._mailCci; if (!m) return;
-  var txt = m.emails.join('; '), etat = document.getElementById('mailcci-etat');
-  var ok = function() { if (etat) etat.textContent = '✅ ' + m.emails.length + ' adresses copiées. Ouvrez le mail, appuyez dans le champ Cci et collez.'; };
+  var corps = quoi === 'texte';
+  var txt = corps ? m.texte : m.emails.join('; '), etat = document.getElementById('mailcci-etat');
+  var ok = function() { if (etat) etat.textContent = corps ? '✅ Texte copié. Dans Outlook, cliquez dans le message et collez (Ctrl+V).'
+    : '✅ ' + m.emails.length + ' adresses copiées. Dans le mail, cliquez dans le champ Cci et collez.'; };
   var secours = function() {
     var t = document.createElement('textarea');
     t.value = txt; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
@@ -16500,8 +16519,7 @@ function mailCciCopier() {
 }
 function mailCciOuvrir() {
   var m = window._mailCci; if (!m) return;
-  window._mailCci = null;
-  fermerModalParam();
+  if (!m.texte) { window._mailCci = null; fermerModalParam(); }   // texte à coller : la fenêtre reste ouverte
   if (m.mobile) window.location.href = m.lien; else window.open(m.lien, '_blank');
 }
 function mailAvecFichiers(o) {
