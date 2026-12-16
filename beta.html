@@ -3641,6 +3641,7 @@ var MODS = {
           var p = { code: String(l.code).trim(), nom: String(l.nom).trim(), categorie: String(l.categorie).trim(), section: String(l.section || '').trim(),
             ordre: Number(l.ordre) || 0, lot: String(l.lot || '').trim(), stock: Number(l.stock) || 0, actif: enBool(l.actif, true), absentLK: false };
           var i = idx[p.code.toUpperCase()];
+          if (String(l.stock || '').trim() === '' && i !== undefined) delete p.stock;   // stock vide = stock actuel conservé
           if (i === undefined) { idx[p.code.toUpperCase()] = liste.length; liste.push(p); } else liste[i] = Object.assign(liste[i], p);
         });
         d.plv = liste;
