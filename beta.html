@@ -19855,7 +19855,7 @@ function qmOrdre(q) {
   };
 })();
 
-function qrCalcul(results) {
+function qrCalcul(results, tout) {
   var g = {};
   results.forEach(function(r) {
     var quiz = (db.quizzes || []).find(function(q) { return q.id === r.quizId; });
@@ -19865,7 +19865,7 @@ function qrCalcul(results) {
       var ua = rep[i], cor = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
       var sel = (Array.isArray(ua) ? ua : ua !== null && ua !== undefined ? [ua] : []).map(Number);
       var ok = sel.length === cor.length && cor.every(function(c) { return sel.indexOf(c) !== -1; });
-      var k = quiz.id + '|' + i, o = g[k] = g[k] || { quiz: quiz.name, quizId: quiz.id, q: q.text, bonne: cor.map(function(c) { return q.options[c]; }).filter(Boolean).join(' + '), n: 0, ko: 0, faux: {} };
+      var k = quiz.id + '|' + i, o = g[k] = g[k] || { quiz: quiz.name, quizId: quiz.id, gamme: quiz.gamme || '', src: q, q: q.text, bonne: cor.map(function(c) { return q.options[c]; }).filter(Boolean).join(' + '), n: 0, ko: 0, faux: {} };
       o.n++;
       if (!ok) { o.ko++; sel.forEach(function(s) { if (cor.indexOf(s) === -1 && q.options[s]) o.faux[q.options[s]] = (o.faux[q.options[s]] || 0) + 1; }); }
     });
@@ -19874,7 +19874,7 @@ function qrCalcul(results) {
     var o = g[k], f = Object.keys(o.faux).sort(function(a, b) { return o.faux[b] - o.faux[a]; })[0];
     o.taux = Math.round(o.ko / o.n * 100); o.pire = f || ''; o.pireN = f ? o.faux[f] : 0;
     return o;
-  }).filter(function(o) { return o.ko; }).sort(function(a, b) { return (b.n >= 3) - (a.n >= 3) || b.taux - a.taux || b.ko - a.ko; });
+  }).filter(function(o) { return tout || o.ko; }).sort(function(a, b) { return (b.n >= 3) - (a.n >= 3) || b.taux - a.taux || b.ko - a.ko; });
 }
 var _qr = { quiz: {}, tout: {}, src: {} };
 function qrRendre(id) {
@@ -19934,7 +19934,7 @@ function aoCharger(force) {
   _ao.enCours = true;
   aoEnvoyer().then(function() { return apiPostJSON({ action: 'outilsLire' }); }).then(function(r) {
     _ao.enCours = false;
-    if (r && r.status === 'ok' && r.elements) aoLocal(AO_CLE, { el: r.elements, maj: Date.now() });
+    if (r && r.status === 'ok' && r.elements) aoLocal(AO_CLE, { el: r.elements, lect: !!r.lectures, maj: Date.now() });
     aoRafraichir();
   }).catch(function() { _ao.enCours = false; });
 }
@@ -20222,6 +20222,378 @@ function ffSupprimer(cle) {
 })();
 </script>
 <!-- ═══════ FIN AMÉLIORATIONS OUTILS ═══════ -->
+
+<!-- ═══════ NOUVEAUTÉS (v19.52 beta) : quiz de rattrapage · lu et compris · bilan du mois ═══════ -->
+<style>
+  .lc-ligne { flex-basis:100%; display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--dark-gray); }
+  .lc-puce { background:rgba(var(--brand-rgb),0.1); color:var(--brand); font-weight:700; border-radius:20px; padding:3px 10px; }
+  .lc-ok { background:var(--success); color:#fff; border:0; border-radius:10px; padding:9px 14px; font-size:13px; font-weight:700; cursor:pointer; margin-left:auto; }
+  .bm-feuille { background:#fff; color:#2b2d33; border-radius:14px; padding:20px 18px; }
+  .bm-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(138px,1fr)); gap:10px; margin:16px 0 6px; }
+  .bm-kpi { border:1px solid #E4E1DA; border-radius:12px; padding:11px 12px; break-inside:avoid; }
+  .bm-kpi b { display:block; font-size:23px; line-height:1.2; }
+  .bm-kpi > span { font-size:12px; color:#6B6860; }
+  .bm-e { display:inline-block; min-width:46px; font-size:11px; }
+  .bm-h { font-size:15px; font-weight:700; margin:22px 0 8px; padding-bottom:5px; border-bottom:2px solid var(--brand); break-after:avoid; }
+  .bm-t { width:100%; border-collapse:collapse; font-size:12.5px; }
+  .bm-t th { text-align:right; font-size:11.5px; color:#6B6860; font-weight:600; padding:5px 6px; }
+  .bm-t td { text-align:right; padding:6px; border-top:1px solid #ECEAE4; vertical-align:top; }
+  .bm-t tr { break-inside:avoid; }
+  .bm-t th:first-child, .bm-t td:first-child { text-align:left; }
+  .bm-plus { color:#2D7D46; font-weight:600; } .bm-moins { color:#B3261E; font-weight:600; } .bm-egal { color:#6B6860; }
+  .bm-p { font-size:13px; color:#6B6860; margin:4px 0; }
+  @page { margin:12mm; }
+  @media print {
+    body.bm-impr > *:not(#screen-bilan) { display:none !important; }
+    html, body.bm-impr { height:auto !important; overflow:visible !important; background:#fff !important; }
+    body.bm-impr #screen-bilan, body.bm-impr #screen-bilan .content { display:block !important; position:static !important; height:auto !important; min-height:0 !important; max-width:none !important; overflow:visible !important; padding:0 !important; margin:0 !important; transform:none !important; background:#fff !important; animation:none !important; }
+    body.bm-impr #screen-bilan .topbar, body.bm-impr #bm-barre { display:none !important; }
+    body.bm-impr .bm-feuille { padding:0; border-radius:0; }
+    body.bm-impr * { -webkit-print-color-adjust:exact; print-color-adjust:exact; box-shadow:none !important; }
+  }
+</style>
+<script>
+// Bloc autonome, à garder APRÈS le bloc « AMÉLIORATIONS OUTILS » dont il réutilise les fonctions.
+// Retour arrière : supprimer tout ce bloc (jusqu'à « FIN NOUVEAUTÉS »).
+
+// ══════════════════════════════════════════════════════════
+// 1. QUIZ DE RATTRAPAGE
+// Un quiz normal, reconnu à son identifiant « quiz_rt_<date> ».
+// ══════════════════════════════════════════════════════════
+var _rq = { l: [] };
+function rqPeut() { return hasRole('manager') || hasRole('admin') || hasRole('formateur'); }
+function rqCle(t) { return String(t || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+function rqEst(q) { return /^quiz_rt_\d+$/.test(String(q && q.id)); }
+function rqDate(q) { return Number(String(q.id).split('_')[2]) || 0; }
+
+function rqOuvrir(id) {
+  var vus = {}, choix = _qr.quiz[id] || '';
+  _rq.l = qrCalcul(_qr.src[id] || []).filter(function(o) {
+    var k = rqCle(o.q); if (choix && o.quizId !== choix || !o.src || vus[k]) return false;
+    vus[k] = 1; return true;
+  }).slice(0, 20);
+  if (!_rq.l.length) { showToast('Aucune question ratée sur cette période'); return; }
+  var nb = {}; _rq.l.slice(0, 10).forEach(function(o) { nb[o.gamme] = (nb[o.gamme] || 0) + 1; });
+  var gamme = Object.keys(nb).sort(function(a, b) { return nb[b] - nb[a]; })[0] || '';
+  var ref = document.getElementById('quiz-gamme'), opts = ref ? [].slice.call(ref.options).map(function(o) { return o.value; }) : [];
+  if (gamme && opts.indexOf(gamme) === -1) opts.push(gamme);
+  var mois = new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  ouvrirModalParam('<div style="font-size:16px;font-weight:700">🎯 Quiz de rattrapage</div><div style="font-size:13px;color:var(--dark-gray);margin:4px 0 14px">Les questions les plus ratées, prêtes à être reposées aux vendeurs. Décochez celles à laisser de côté.</div>' +
+    '<div class="form-group"><label class="form-label" for="rq-nom">Nom du quiz</label><input class="form-input" id="rq-nom" maxlength="90" value="' + eh('Rattrapage ' + mois) + '" /></div>' +
+    '<div style="display:flex;gap:10px"><div class="form-group" style="flex:2"><label class="form-label" for="rq-gamme">Gamme</label><select class="form-select" id="rq-gamme">' + opts.map(function(g) { return '<option value="' + eh(g) + '"' + (g === gamme ? ' selected' : '') + '>' + escHtml(g) + '</option>'; }).join('') + '</select></div>' +
+    '<div class="form-group" style="flex:1"><label class="form-label" for="rq-seuil">Seuil (%)</label><input class="form-input" id="rq-seuil" type="number" min="1" max="100" value="70" /></div></div>' +
+    '<div class="ao-choix" id="rq-choix" style="max-height:40vh;margin-bottom:14px">' + _rq.l.map(function(o, i) {
+      return '<label style="align-items:flex-start"><input type="checkbox" value="' + i + '"' + (i < 10 ? ' checked' : '') + ' style="margin-top:3px" /><span style="flex:1">' + escHtml(o.q) + '<br><span style="font-size:12px;color:var(--dark-gray)">' + escHtml(o.quiz) + '</span></span><b style="color:var(--brand)">' + o.taux + '%</b></label>';
+    }).join('') + '</div>' +
+    '<button class="btn btn-primary" onclick="rqCreer()">Créer le quiz</button><button class="btn btn-secondary" style="margin-top:8px" onclick="fermerModalParam()">Annuler</button>');
+}
+function rqCreer() {
+  var nom = document.getElementById('rq-nom').value.trim(), seuil = Math.min(100, Math.max(1, parseInt(document.getElementById('rq-seuil').value, 10) || 70));
+  var l = [].slice.call(document.querySelectorAll('#rq-choix input:checked')).map(function(x) { return _rq.l[+x.value]; }), t = Date.now();
+  if (!nom) { showToast('❌ Donne un nom au quiz'); return; }
+  if (!l.length) { showToast('❌ Coche au moins une question'); return; }
+  if (_apercu) { signalerApercu(); return; }
+  db.quizzes.push({ id: 'quiz_rt_' + t, name: nom, gamme: document.getElementById('rq-gamme').value, seuil: seuil,
+    questions: l.map(function(o, i) { return Object.assign(JSON.parse(JSON.stringify(o.src)), { id: 'q_' + t + '_' + (i + 1) }); }), createdAt: new Date(t).toISOString() });
+  saveDB(); autoSyncQuizzes(); fermerModalParam();
+  try { rqProgresRendre(); } catch (e) {}
+  infoModal('« ' + nom + ' » est créé avec ' + l.length + ' question' + (l.length > 1 ? 's' : '') + '.\nLes CDS le trouvent dans la liste des quiz, comme les autres.');
+}
+// Taux d'erreur sur les mêmes questions : avant la création du rattrapage, puis pendant
+function rqProgres(results) {
+  return (db.quizzes || []).filter(rqEst).map(function(z) {
+    var t = rqDate(z), cles = {}, a = { n: 0, ko: 0 }, b = { n: 0, ko: 0 };
+    (z.questions || []).forEach(function(q) { cles[rqCle(q.text)] = 1; });
+    var somme = function(o, l) { qrCalcul(l, true).forEach(function(x) { if (cles[rqCle(x.q)]) { o.n += x.n; o.ko += x.ko; } }); };
+    var pass = results.filter(function(r) { return r.quizId === z.id; });
+    somme(a, results.filter(function(r) { return r.quizId !== z.id && new Date(r.date).getTime() < t; }));
+    somme(b, pass);
+    return { nom: z.name, t: t, passages: pass.length, avant: a.n ? Math.round(a.ko / a.n * 100) : null, apres: b.n ? Math.round(b.ko / b.n * 100) : null };
+  }).sort(function(x, y) { return y.t - x.t; });
+}
+function rqProgresRendre() {
+  var z = document.getElementById('rq-progres'); if (!z) return;
+  var l = rqProgres(getDashboardResults()).slice(0, 5);
+  z.innerHTML = !l.length ? '' : '<div class="section-label" style="margin-top:14px">Progrès après rattrapage</div>' + l.map(function(x) {
+    var d = x.avant !== null && x.apres !== null ? x.apres - x.avant : null;
+    return '<div style="padding:9px 0;border-top:1px solid var(--light-gray)"><div style="font-size:13.5px;font-weight:600">' + escHtml(x.nom) + '</div><div style="font-size:12.5px;color:var(--dark-gray);margin-top:2px">' +
+      (x.apres === null ? 'Pas encore de réponse' : (x.avant === null ? '' : 'Erreurs : ' + x.avant + ' % avant, ') + '<b style="color:' + (d !== null && d <= 0 ? 'var(--success)' : 'var(--brand)') + '">' + x.apres + ' % ' + (x.avant === null ? 'd\'erreurs' : 'maintenant') + '</b> · ' + x.passages + ' passage' + (x.passages > 1 ? 's' : '')) + '</div></div>';
+  }).join('');
+}
+(function() {
+  var _q = qrRendre;
+  qrRendre = function(id) {
+    var r = _q.apply(this, arguments), z = document.getElementById(id);
+    if (!z || id !== 'qr-mgr' || !rqPeut()) return r;
+    if (qrCalcul(_qr.src[id] || []).length) z.insertAdjacentHTML('beforeend', '<button type="button" class="btn btn-primary" style="margin-top:12px" onclick="rqOuvrir(\'qr-mgr\')">🎯 Créer un quiz de rattrapage</button>');
+    z.insertAdjacentHTML('beforeend', '<div id="rq-progres"></div>');
+    rqProgresRendre();
+    return r;
+  };
+})();
+
+// ══════════════════════════════════════════════════════════
+// 2. LU ET COMPRIS
+// « lire:form:<id> » / « lire:comm:<enseigne> » = lecture demandée, datée par le serveur.
+// « lu:<compte> » = ce que ce compte a confirmé, avec la date de la demande à laquelle il répond :
+// une nouvelle demande remet donc tout le monde à « non lu ».
+// ══════════════════════════════════════════════════════════
+function lcOn() { return !!(aoLocal(AO_CLE) || {}).lect; }        // serveur à jour
+function lcCds(a) { return !!a && (a.roles || []).indexOf('cds') !== -1; }
+function lcPeut(doc) { return hasRole('manager') || hasRole('admin') || (doc.indexOf('form:') === 0 && hasRole('formateur')); }
+function lcServeur(id) { return (((aoLocal(AO_CLE) || {}).el || {})['lu:' + id] || {}).lus || {}; }
+function lcAttente() { var a = aoAttente()['lu:' + (currentAccount || {}).id]; return (a && a.v && a.v.cles) || {}; }
+function lcTitre(doc) {
+  if (doc.indexOf('comm:') === 0) return P('libOffres') + ' ' + doc.slice(5);
+  return (_getFormation(doc.slice(5)) || {}).title || 'Document';
+}
+function lcExiste(doc) { return doc.indexOf('comm:') === 0 ? ITO_ENSEIGNES.indexOf(doc.slice(5)) !== -1 && offresDe(doc.slice(5)).length > 0 : !!(_getFormation(doc.slice(5)) || {}).fileId; }
+function lcDemande(doc) { return aoLire('lire:' + doc); }
+function lcDemandes() {
+  return Object.keys(aoTous()).filter(function(k) { return k.indexOf('lire:') === 0; }).map(function(k) { return k.slice(5); })
+    .filter(function(d) { return lcExiste(d) && aAcces(d.indexOf('comm:') === 0 ? 'ito' : 'formation'); });
+}
+function lcFait(doc, id) {
+  var d = lcDemande(doc), s = lcServeur(id)[doc]; if (!d) return null;
+  if (s && s.d === d.depuis) return s.t;
+  return id === currentAccount.id && d.depuis && lcAttente()[doc] === d.depuis ? new Date().toISOString() : null;
+}
+function lcALire() { return currentAccount && lcOn() && !_apercu && lcCds(currentAccount) ? lcDemandes().filter(function(d) { var x = lcDemande(d); return x.depuis && !lcFait(d, currentAccount.id); }) : []; }
+function lcConcernes() { return (db.accounts || []).filter(lcCds).sort(function(a, b) { return String(a.name).localeCompare(String(b.name)); }); }
+
+function lcConfirmer(doc) {
+  var d = lcDemande(doc); if (!d) return;
+  confirmerModal('Je confirme avoir lu et compris « ' + lcTitre(doc) + ' ».', function() {
+    var c = Object.assign({}, lcAttente()); c[doc] = d.depuis;
+    aoSauver('lu:' + currentAccount.id, { cles: c });
+    showToast(navigator.onLine ? '✅ Lecture confirmée' : '✅ Confirmée, envoi au retour du réseau');
+    aoRafraichir();
+  }, { ok: 'Je confirme' });
+}
+function lcDemander(doc, encore) {
+  confirmerModal(encore ? 'Redemander la lecture à tous les CDS ?\nLes confirmations déjà reçues repartent à zéro.' : 'Demander aux CDS de confirmer la lecture de « ' + lcTitre(doc) + ' » ?\nLa demande s\'affichera sur leur accueil.', function() {
+    aoSauver('lire:' + doc, { titre: lcTitre(doc) }); fermerModalParam(); aoRafraichir(); showToast('🔔 Lecture demandée');
+  }, { ok: encore ? 'Redemander' : 'Demander' });
+}
+function lcArreter(doc) {
+  confirmerModal('Ne plus demander la lecture de « ' + lcTitre(doc) + ' » ?', function() { aoSauver('lire:' + doc, null); fermerModalParam(); aoRafraichir(); }, { ok: 'Ne plus demander' });
+}
+function lcCompte(doc) { var c = lcConcernes(); return { ok: c.filter(function(a) { return lcFait(doc, a.id); }).length, n: c.length }; }
+function lcDetail(doc) {
+  var d = lcDemande(doc); if (!d) return;
+  var c = lcConcernes(), non = c.filter(function(a) { return !lcFait(doc, a.id); }), oui = c.filter(function(a) { return lcFait(doc, a.id); });
+  var ligne = function(a, s) { return '<div style="display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--light-gray);font-size:13.5px"><span style="flex:1">' + escHtml(a.name) + (a.sector ? '<span style="font-size:12px;color:var(--dark-gray)"> · ' + escHtml(a.sector) + '</span>' : '') + '</span><span style="font-size:12px;color:var(--dark-gray)">' + s + '</span></div>'; };
+  ouvrirModalParam('<div style="font-size:16px;font-weight:700">👁️ ' + escHtml(lcTitre(doc)) + '</div><div style="font-size:13px;color:var(--dark-gray);margin:4px 0 12px">' + (d.depuis ? 'Lecture demandée le ' + formatDateFR(jourLocal(d.depuis)) : '⏳ Demande en cours d\'envoi') + ' · ' + oui.length + ' sur ' + c.length + '</div>' +
+    (non.length ? '<div class="section-label">Pas encore lu (' + non.length + ')</div>' + non.map(function(a) { return ligne(a, ''); }).join('') : '<div class="ao-note">✅ Tous les CDS ont confirmé.</div>') +
+    (oui.length ? '<div class="section-label" style="margin-top:14px">Lu et compris (' + oui.length + ')</div>' + oui.map(function(a) { return ligne(a, dateHeureCourte(lcFait(doc, a.id))); }).join('') : '') +
+    (lcPeut(doc) ? '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-secondary" style="flex:1" onclick="lcDemander(' + jsq(doc) + ',true)">🔁 Redemander</button><button class="btn btn-secondary" style="flex:1" onclick="lcArreter(' + jsq(doc) + ')">Ne plus demander</button></div>' : '') +
+    '<button class="btn btn-secondary" style="margin-top:8px" onclick="fermerModalParam()">Fermer</button>');
+}
+// Ligne affichée sous un document ou une communication
+function lcLigne(doc) {
+  if (!lcOn() || !currentAccount) return '';
+  var d = lcDemande(doc), h = '';
+  if (d && lcCds(currentAccount) && !_apercu && d.depuis) {
+    var t = lcFait(doc, currentAccount.id);
+    h += t ? '<span style="color:var(--success);font-weight:600">✅ Lu et compris le ' + formatDateFR(jourLocal(t)) + '</span>' :
+      '<span class="lc-puce">À lire</span><button type="button" class="lc-ok" onclick="event.stopPropagation();lcConfirmer(' + jsq(doc) + ')">✅ Lu et compris</button>';
+  }
+  if (lcPeut(doc)) {
+    if (d) { var c = lcCompte(doc); h += '<button type="button" class="ao-lien" style="font-size:12.5px" onclick="event.stopPropagation();lcDetail(' + jsq(doc) + ')">👁️ Lu par ' + c.ok + ' sur ' + c.n + '</button>'; }
+    else h += '<button type="button" class="ao-lien" style="font-size:12.5px;font-weight:600" onclick="event.stopPropagation();lcDemander(' + jsq(doc) + ')">🔔 Demander la lecture</button>';
+  }
+  return h ? '<div class="lc-ligne">' + h + '</div>' : '';
+}
+function lcRendreSuivi() {
+  var p = document.querySelector('#screen-mgr-dashboard .cc-pane[data-pane="rappels"]'); if (!p) return;
+  var z = document.getElementById('lc-suivi');
+  if (!z) { z = document.createElement('div'); z.id = 'lc-suivi'; p.appendChild(z); }
+  if (!lcOn() || !hasRole('manager')) { z.innerHTML = ''; return; }
+  var l = lcDemandes();
+  z.innerHTML = '<div class="cc-card"><div class="cc-title">Lectures demandées</div>' + (l.length ? ccBarres(l.map(function(d) { var c = lcCompte(d); return { lbl: lcTitre(d), sub: c.ok + ' CDS sur ' + c.n, v: ccPct(c.ok, c.n), click: 'lcDetail(' + jsq(d) + ')' }; }), { taux: true }) :
+    '<div class="cc-vide">Aucune lecture demandée. Utilisez « 🔔 Demander la lecture » dans Formation ou ' + escHtml(P('libOffres')) + '.</div>') + '</div>';
+}
+(function() {
+  var _liste = renderFormationsList, _offres = renderOffresITO, _faire = aFaireListe, _raf = aoRafraichir, _save = saveFormation, _del = deleteFormationDoc, _entre = onScreenEnter, _ccr = renderCCRappels;
+  renderFormationsList = function() {
+    var r = _liste.apply(this, arguments), c = document.getElementById('formations-list');
+    if (!c || !lcOn()) return r;
+    var par = {}, t = document.createElement('div');
+    (db.formations || []).forEach(function(f) { t.innerHTML = '<i onclick="openFormationPdf(' + jsq(f.id) + ')"></i>'; par[t.firstChild.getAttribute('onclick')] = f.id; });
+    [].slice.call(c.querySelectorAll('.quiz-card')).forEach(function(k) {
+      var b = k.querySelector('.quiz-card-body'), id = b && par[b.getAttribute('onclick')], h = id && lcLigne('form:' + id);
+      if (h) { k.style.flexWrap = 'wrap'; k.insertAdjacentHTML('beforeend', h); b.style.minWidth = '0'; b.style.flexBasis = '0'; }
+    });
+    return r;
+  };
+  renderOffresITO = function() {
+    var r = _offres.apply(this, arguments), c = document.getElementById('offres-ito-contenu');
+    if (!c || !_viewItoEnseigne || !lcExiste('comm:' + _viewItoEnseigne)) return r;
+    var h = lcLigne('comm:' + _viewItoEnseigne);
+    if (h && c.firstElementChild) c.firstElementChild.insertAdjacentHTML('afterend', '<div class="stat-card full mb-16" style="padding:4px 14px 12px">' + h + '</div>');
+    return r;
+  };
+  aFaireListe = function() {
+    var l = _faire.apply(this, arguments), a = lcALire();
+    if (a.length) l.unshift({ ic: '👁️', t: a.length > 1 ? a.length + ' lectures à confirmer' : 'Lecture à confirmer', s: a.map(lcTitre).join(', '), fort: true,
+      go: a[0].indexOf('comm:') === 0 ? '_viewItoEnseigne=' + jsq(a[0].slice(5)) + ';_viewItoIndex=0;goTo(\'screen-offres-ito\')' : "goTo('screen-formations')" });
+    return l;
+  };
+  aoRafraichir = function() {
+    var r = _raf.apply(this, arguments), s = document.querySelector('.screen.active'), id = s && s.id;
+    if (id === 'screen-home') renderAFaire();
+    if (id === 'screen-formations') renderFormationsList();
+    if (id === 'screen-offres-ito') renderOffresITO();
+    if (id === 'screen-mgr-dashboard') lcRendreSuivi();
+    return r;
+  };
+  // PDF remplacé : la lecture est redemandée d'office
+  saveFormation = function() {
+    var id = document.getElementById('formation-edit-id').value, avant = id && (_getFormation(id) || {}).fileId;
+    var r = _save.apply(this, arguments), f = id && _getFormation(id);
+    if (f && avant && f.fileId !== avant && lcOn() && lcDemande('form:' + id) && lcPeut('form:')) { aoSauver('lire:form:' + id, { titre: f.title }); showToast('🔔 Nouveau fichier : lecture redemandée'); }
+    return r;
+  };
+  deleteFormationDoc = function(id) {
+    var r = _del.apply(this, arguments);
+    if (!_getFormation(id) && lcDemande('form:' + id)) aoSauver('lire:form:' + id, null);
+    return r;
+  };
+  renderCCRappels = function() { var r = _ccr.apply(this, arguments); try { lcRendreSuivi(); } catch (e) {} return r; };
+  onScreenEnter = function(id) {
+    var r = _entre.apply(this, arguments);
+    if (id === 'screen-home' || id === 'screen-offres-ito' || id === 'screen-mgr-dashboard') aoCharger();
+    return r;
+  };
+  setTimeout(function() { if (currentAccount) aoCharger(); }, 4000);
+})();
+
+// ══════════════════════════════════════════════════════════
+// 3. BILAN DU MOIS (à imprimer ou à enregistrer en PDF)
+// ══════════════════════════════════════════════════════════
+var _bm = { mois: '', conf: {}, encours: '' };
+(function() {
+  var e = document.createElement('div');
+  e.className = 'screen'; e.id = 'screen-bilan';
+  e.innerHTML = '<div class="topbar"><button class="topbar-back" aria-label="Retour" onclick="goTo(\'screen-mgr-dashboard\')">←</button><span class="topbar-title">Bilan du mois</span></div>' +
+    '<div class="content"><div id="bm-barre" style="display:flex;gap:8px;margin-bottom:14px"><select class="form-select" id="bm-mois" aria-label="Mois" style="flex:1" onchange="_bm.mois=this.value;bmRendre()"></select><button class="btn btn-primary" style="width:auto" onclick="bmImprimer()">🖨️ Imprimer / PDF</button></div><div id="bm-zone"></div></div>';
+  document.body.appendChild(e);
+  var _entre = onScreenEnter, _dash = renderMgrDashboard;
+  onScreenEnter = function(id) {
+    var r = _entre.apply(this, arguments);
+    if (id === 'screen-bilan') { bmListe(); bmRendre(); if (aAcces('veille')) try { veilleCharger(false, function() { if (document.querySelector('#screen-bilan.active')) bmRendre(); }); } catch (x) {} }
+    return r;
+  };
+  renderMgrDashboard = function() {
+    var r = _dash.apply(this, arguments), p = document.getElementById('cc-kpis');
+    if (p && !document.getElementById('bm-ouvrir')) p.insertAdjacentHTML('afterend', '<button type="button" id="bm-ouvrir" class="btn btn-secondary" style="margin:0 0 14px" onclick="goTo(\'screen-bilan\')">🗓️ Bilan du mois à imprimer</button>');
+    return r;
+  };
+})();
+function bmImprimer() {
+  document.body.classList.add('bm-impr');
+  var titre = document.title; document.title = 'Bilan ' + bmLib(_bm.mois);   // nom proposé pour le PDF
+  var fin = function() { document.body.classList.remove('bm-impr'); document.title = titre; window.removeEventListener('afterprint', fin); };
+  window.addEventListener('afterprint', fin);
+  setTimeout(function() { try { window.print(); } catch (e) { fin(); showToast('⚠️ Impression impossible sur cet appareil'); } }, 80);
+}
+function bmLib(m) { var p = m.split('-'); return new Date(+p[0], +p[1] - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); }
+function bmListe() {
+  var n = new Date(), l = [];
+  for (var i = 0; i < 12; i++) l.push(jourLocal(new Date(n.getFullYear(), n.getMonth() - i, 1)).slice(0, 7));
+  if (l.indexOf(_bm.mois) === -1) _bm.mois = n.getDate() > 7 ? l[0] : l[1];     // début de mois : on regarde le mois fini
+  document.getElementById('bm-mois').innerHTML = l.map(function(m, i) { return '<option value="' + m + '"' + (m === _bm.mois ? ' selected' : '') + '>' + escHtml(bmLib(m)) + (i ? '' : ' (en cours)') + '</option>'; }).join('');
+}
+// Mois en cours : comparé aux mêmes jours du mois précédent
+function bmPeriodes(m) {
+  var y = +m.slice(0, 4), k = +m.slice(5) - 1, auj = new Date(), cours = jourLocal(auj).slice(0, 7) === m, finP = new Date(y, k, 0).getDate();
+  return { cours: cours, du: m + '-01', au: jourLocal(cours ? auj : new Date(y, k + 1, 0)), duP: jourLocal(new Date(y, k - 1, 1)), auP: jourLocal(new Date(y, k - 1, cours ? Math.min(auj.getDate(), finP) : finP)) };
+}
+function bmJour(d) { d = String(d || ''); return /^\d{4}-\d\d-\d\d$/.test(d) ? d : isNaN(new Date(d)) ? '' : jourLocal(d); }
+function bmEntre(l, a, b) { return l.filter(function(x) { var j = bmJour(x.date); return j && j >= a && j <= b; }); }
+function bmEcart(a, b, unite) {
+  if (a === null || b === null) return '';
+  var d = Math.round((a - b) * 10) / 10;
+  return d ? '<span class="' + (d > 0 ? 'bm-plus' : 'bm-moins') + '">' + (d > 0 ? '+' : '−') + String(Math.abs(d)).replace('.', ',') + (unite || '') + '</span>' : '<span class="bm-egal">=</span>';
+}
+function bmQuiz(l) {
+  var v = {}; l.forEach(function(r) { if (r.vendeur) v[r.vendeur.trim().toLowerCase()] = 1; });
+  return { n: l.length, taux: l.length ? ccPct(l.filter(function(r) { return r.passed; }).length, l.length) : null, vend: Object.keys(v).length };
+}
+function bmConf(l, a, b) {
+  var der = {}, p = {}, t = { ok: 0, n: 0 };
+  bmEntre(l, a, b).forEach(function(x) { var k = x.enseigne + '|' + (x.secteur || '') + '|' + x.promoId; if (!der[k] || x.date > der[k].date) der[k] = x; });
+  Object.keys(der).forEach(function(k) {
+    var x = der[k]; if (x.statut === 'na') return;
+    var g = p[x.promoId] = p[x.promoId] || { nom: x.promoName, ok: 0, n: 0 };
+    g.n++; t.n++; if (x.statut === 'ok') { g.ok++; t.ok++; }
+  });
+  return { taux: t.n ? ccPct(t.ok, t.n) : null, n: t.n, promos: Object.keys(p).map(function(k) { p[k].taux = ccPct(p[k].ok, p[k].n); return p[k]; }).sort(function(x, y) { return x.taux - y.taux || y.n - x.n; }) };
+}
+function bmChargerConf(depuis) {
+  if (_bm.conf[depuis] || _bm.encours === depuis || !navigator.onLine) return;
+  _bm.encours = depuis;
+  apiJsonp({ action: 'conformite', depuis: depuis }, { timeout: 30000 }).then(function(r) { _bm.conf[depuis] = r && r.status === 'ok' ? (r.lignes || []) : 'ko'; })
+    .catch(function() { _bm.conf[depuis] = 'ko'; }).then(function() {
+      _bm.encours = ''; if (document.querySelector('#screen-bilan.active')) bmRendre();
+      if (_bm.conf[depuis] === 'ko') delete _bm.conf[depuis];      // nouvel essai à la prochaine ouverture
+    });
+}
+function bmTable(tete, lignes) { return '<table class="bm-t"><thead><tr>' + tete.map(function(t) { return '<th>' + t + '</th>'; }).join('') + '</tr></thead><tbody>' + lignes.map(function(l) { return '<tr>' + l.map(function(c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>'; }
+function bmGroupes(cle, R, RP, V, VP) {
+  var g = {}, add = function(l, c, f) { l.forEach(function(x) { var k = f(x) || 'Non attribué'; g[k] = g[k] || { r: [], rp: [], v: 0, vp: 0 }; if (c === 'r' || c === 'rp') g[k][c].push(x); else g[k][c]++; }); };
+  add(R, 'r', cle); add(RP, 'rp', cle); add(V, 'v', cle); add(VP, 'vp', cle);
+  return Object.keys(g).map(function(k) { return { k: k.replace(/^— /, ''), a: bmQuiz(g[k].r), b: bmQuiz(g[k].rp), v: g[k].v, vp: g[k].vp }; }).sort(function(x, y) { return y.a.n - x.a.n || y.v - x.v; });
+}
+function bmLignes(l) { var e = function(h) { return ' <small class="bm-e">' + h + '</small>'; }; return l.map(function(x) { return [escHtml(x.k), x.a.n + e(bmEcart(x.a.n, x.b.n)), x.a.taux === null ? '—' : x.a.taux + ' %' + (x.a.n >= 5 && x.b.n >= 5 ? e(bmEcart(x.a.taux, x.b.taux, ' pts')) : ''), x.v + e(bmEcart(x.v, x.vp))]; }); }
+// Prix concurrents qui ont bougé pendant le mois, toujours dans la même enseigne
+function bmPrix(P, perim) {
+  var out = [];
+  veilleProduits(veilleTous()).forEach(function(p) {
+    p.ensL.forEach(function(e) {
+      if (!perim.tout && perim.enseignes.indexOf(e.nom) === -1) return;
+      var dans = e.jours.filter(function(j) { return j.d >= P.du && j.d <= P.au; }), av = e.jours.filter(function(j) { return j.d < P.du; });
+      if (!dans.length) return;
+      var a = av.length ? av[av.length - 1].prix : dans[0].prix, b = dans[dans.length - 1].prix;
+      if (a > 0 && a !== b) out.push({ nom: [p.marque, p.nom].filter(Boolean).join(' '), ens: e.nom, a: a, b: b, pct: Math.round((b - a) / a * 100) });
+    });
+  });
+  return out.sort(function(x, y) { return Math.abs(y.pct) - Math.abs(x.pct); });
+}
+function bmRendre() {
+  var z = document.getElementById('bm-zone'); if (!z || !_bm.mois) return;
+  var Pd = bmPeriodes(_bm.mois), perim = perimetreDashboard(), res = getDashboardResults();
+  var rap = rapportsStats().filter(function(r) { return perim.tout || perim.enseignes.indexOf(r.enseigne) !== -1; });
+  var R = bmEntre(res, Pd.du, Pd.au), RP = bmEntre(res, Pd.duP, Pd.auP), V = bmEntre(rap, Pd.du, Pd.au), VP = bmEntre(rap, Pd.duP, Pd.auP), q = bmQuiz(R), qp = bmQuiz(RP);
+  var cf = moduleActif('promo') ? _bm.conf[Pd.duP] : null, ok = Array.isArray(cf), c = ok ? bmConf(cf, Pd.du, Pd.au) : null, cp = ok ? bmConf(cf, Pd.duP, Pd.auP) : null;
+  if (cf === undefined) bmChargerConf(Pd.duP);
+  var ve = aAcces('veille'), rel = ve ? veilleTous().filter(function(r) { return perim.tout || perim.enseignes.indexOf(r.enseigne) !== -1; }) : [], W = bmEntre(rel, Pd.du, Pd.au), WP = bmEntre(rel, Pd.duP, Pd.auP), prix = ve ? bmPrix(Pd, perim) : [];
+  var sect = {}; (db.accounts || []).forEach(function(a) { sect[a.id] = a.sector || ''; });
+  var pSect = bmGroupes(function(x) { return x.cdsId !== undefined ? sect[x.cdsId] || x.secteur || x.sector : resolveSecteur(x); }, R, RP, V, VP), pEns = bmGroupes(function(x) { return x.enseigne; }, R, RP, V, VP);
+  var rat = qrCalcul(R).filter(function(o) { return o.n >= 3; }).slice(0, 5);
+  var kpi = function(v, lib, e) { return '<div class="bm-kpi"><b>' + v + '</b><span>' + lib + '</span><div style="font-size:12px;margin-top:3px">' + (e || '&nbsp;') + '</div></div>'; };
+  var tete = function(t) { return [t, 'Quiz', 'Réussite', 'Rapports']; };
+  // À retenir : seulement des constats chiffrés
+  var ret = [], prog = pSect.filter(function(x) { return x.a.n >= 5 && x.b.n >= 5 && x.a.taux > x.b.taux; }).sort(function(x, y) { return (y.a.taux - y.b.taux) - (x.a.taux - x.b.taux); })[0];
+  if (perim.tout && prog) ret.push('Plus forte progression aux quiz : <b>' + escHtml(prog.k) + '</b>, de ' + prog.b.taux + ' % à ' + prog.a.taux + ' % de réussite.');
+  if (rat.length) ret.push('Question la plus ratée : « ' + escHtml(rat[0].q) + ' », ' + rat[0].taux + ' % d\'erreurs.');
+  if (c && c.promos.length && c.promos[0].taux < 100) ret.push('Promo la moins bien en place : <b>' + escHtml(c.promos[0].nom) + '</b>, ' + c.promos[0].taux + ' % de conformité.');
+  if (prix.length) ret.push('Plus gros mouvement de prix : <b>' + escHtml(prix[0].nom) + '</b> chez ' + escHtml(prix[0].ens) + ', de ' + veilleEuro(prix[0].a) + ' à ' + veilleEuro(prix[0].b) + '.');
+  z.innerHTML = '<div class="bm-feuille"><div style="font-size:12px;color:#6B6860">' + escHtml(P('nom') || 'Focus') + (perim.tout ? '' : ' · ' + escHtml(perim.enseignes.join(', '))) + '</div>' +
+    '<div style="font-size:24px;font-weight:700;line-height:1.25">Bilan ' + (/^[aeiouyàâéèêîôû]/i.test(bmLib(_bm.mois)) ? 'd\'' : 'de ') + escHtml(bmLib(_bm.mois)) + '</div>' +
+    '<p class="bm-p">' + (Pd.cours ? 'Du 1er au ' + formatDateFR(Pd.au) + ', comparé aux mêmes jours du mois précédent.' : 'Comparé à ' + escHtml(bmLib(Pd.duP.slice(0, 7))) + '.') + '</p>' +
+    '<div class="bm-kpis">' + kpi(q.n, 'Quiz passés', bmEcart(q.n, qp.n)) + kpi(q.taux === null ? '—' : q.taux + ' %', 'Taux de réussite', bmEcart(q.taux, qp.taux, ' pts')) + kpi(q.vend, 'Vendeurs formés', bmEcart(q.vend, qp.vend)) + kpi(V.length, 'Rapports de visite', bmEcart(V.length, VP.length)) +
+      (cf === null ? '' : kpi(c ? (c.taux === null ? '—' : c.taux + ' %') : cf === 'ko' || !navigator.onLine ? '—' : '…', 'Promos en place', c ? bmEcart(c.taux, cp.taux, ' pts') : '')) + (ve ? kpi(W.length, 'Prix concurrents relevés', bmEcart(W.length, WP.length)) : '') + '</div>' +
+    (ret.length ? '<div class="bm-h">À retenir</div><ul style="margin:0;padding-left:18px;font-size:13.5px;line-height:1.6">' + ret.map(function(x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' : '') +
+    (perim.tout && pSect.length ? '<div class="bm-h">Par secteur</div>' + bmTable(tete('Secteur'), bmLignes(pSect)) : '') +
+    (pEns.length ? '<div class="bm-h">Par enseigne</div>' + bmTable(tete('Enseigne'), bmLignes(pEns.slice(0, 12))) + (pEns.length > 12 ? '<p class="bm-p">12 enseignes les plus actives sur ' + pEns.length + '.</p>' : '') : '') +
+    (rat.length ? '<div class="bm-h">Questions les plus ratées</div>' + bmTable(['Question', 'Erreurs', 'Réponses'], rat.map(function(o) { return [escHtml(o.q) + '<br><span style="color:#6B6860">Bonne réponse : ' + escHtml(o.bonne) + '</span>', o.taux + ' %', o.n]; })) : '') +
+    (cf === null ? '' : '<div class="bm-h">Conformité des promos</div>' + (c ? (c.promos.length ? bmTable(['Promo', 'En place', 'Relevés'], c.promos.slice(0, 10).map(function(g) { return [escHtml(g.nom), g.taux + ' %', g.n]; })) : '<p class="bm-p">Aucun relevé ce mois-ci.</p>') : '<p class="bm-p">' + (cf === 'ko' || !navigator.onLine ? 'Relevés indisponibles pour le moment.' : 'Chargement des relevés…') + '</p>')) +
+    (ve ? '<div class="bm-h">Veille concurrentielle</div>' + (prix.length ? bmTable(['Produit', 'Enseigne', 'Avant', 'Fin de période', 'Écart'], prix.slice(0, 8).map(function(x) { return [escHtml(x.nom), escHtml(x.ens), veilleEuro(x.a), veilleEuro(x.b), '<b>' + (x.pct > 0 ? '+' : '−') + Math.abs(x.pct) + ' %</b>']; })) : '<p class="bm-p">Aucun changement de prix relevé.</p>') : '') +
+    '<p class="bm-p" style="margin-top:20px;font-size:11.5px">Édité le ' + new Date().toLocaleDateString('fr-FR') + (currentAccount ? ' par ' + escHtml(currentAccount.name) : '') + '.</p></div>';
+}
+</script>
+<!-- ═══════ FIN NOUVEAUTÉS ═══════ -->
 
 </body>
 </html>
