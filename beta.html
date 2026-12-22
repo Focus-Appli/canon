@@ -280,7 +280,7 @@ window.appliquerMarqueSplash(window.marqueInitiale());
   </svg>
 </template>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400&family=Playfair+Display:ital@0;1&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400&family=Playfair+Display:ital@0;1&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
   :root {
     --brand:#CC0000; --brand-rgb:204,0,0; --brand-dark:#AA0000; --brand-deep:#8E0000; --brand-light:#E2453F; --coral:#F27C7C; --charcoal:#3D3F47; --beige:#E8E2D6;
@@ -777,7 +777,28 @@ window.appliquerMarqueSplash(window.marqueInitiale());
   .cc-acc-body { padding:0 2px 12px; }
   details.cc-acc.cc-card .cc-acc-body { padding:0 16px 16px; }
 </style>
-<script defer src="libs/xlsx.full.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';s.integrity='sha256-yVBhl8r4CaB1tt7h2g02+xnacVj/6KiOewyWxdhiPJk=';s.crossOrigin='anonymous';document.head.appendChild(s)"></script>
+<script>
+// v19.50 : module Excel (880 Ko) chargé une fois l'appli affichée
+var _excelP = null;
+function chargerExcel() {
+  if (_excelP) return _excelP;
+  _excelP = new Promise(function(fini) {
+    function essai(src, integrite, echec) {
+      var sc = document.createElement('script');
+      sc.src = src;
+      if (integrite) { sc.integrity = integrite; sc.crossOrigin = 'anonymous'; }
+      sc.onload = fini; sc.onerror = echec;
+      document.head.appendChild(sc);
+    }
+    essai('libs/xlsx.full.min.js', '', function() {
+      essai('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'sha256-yVBhl8r4CaB1tt7h2g02+xnacVj/6KiOewyWxdhiPJk=', function() { _excelP = null; fini(); });
+    });
+  });
+  return _excelP;
+}
+window.addEventListener('load', function() { setTimeout(chargerExcel, 2500); });
+window.addEventListener('online', chargerExcel);
+</script>
 <!-- ═══════ MODE PAYSAGE (v5.9) ═══════ -->
 <style>
   /* Grand écran ou téléphone couché : contenu centré, plus de tuiles par ligne.
@@ -2086,7 +2107,6 @@ var _viewItoIndex = 0;
 
 // Plus de liste de magasins intégrée : elle vient du Google Sheet (onglet PDV)
 var PDV_OFFLINE = [];
-function hashStr(s){var h=0;for(var i=0;i<s.length;i++){h=((h<<5)-h)+s.charCodeAt(i);h|=0;}return h;}
 
 // ══════════════════════════════════════════════════════════════════════
 // CONFIGURATION CLIENT (v5) — application en marque blanche
@@ -2428,7 +2448,6 @@ function chargerTableur() {
 var TAB_PAGE = 150;
 function tabVide(v) { return v === '' || v === null || v === undefined; }
 function tabNorm(s) { return String(s === null || s === undefined ? '' : s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
-function tabColsSaisie(st) { return (st && st.colonnes || []).filter(function(c) { return c.saisie; }); }
 // Colonnes affichées dans la grille (une colonne « masquée » à l'import n'apparaît pas)
 function tabColsGrille(st) { return (st && st.colonnes || []).filter(function(c) { return !c.masquee && (c.afficher !== false || c.saisie); }); }
 function tabTexteSur(rgb) {
@@ -3823,11 +3842,6 @@ function banqueTelecharger(avecDonnees) {
   };
 });
 
-function aEstModifiable(nom) {
-  if (!currentAccount) return false;
-  if (hasRole('manager')) return true;
-  return false;
-}
 
 // ══════════════════════════════════════════════════════════════════════
 // EXCEL — modèles vierges, exports et imports
@@ -4390,22 +4404,23 @@ function idbVerifierCopie(lsAt, lsLite) {
   _idbPret = false;
   idbLire().then(function(json) {
     var at = 0;
-    if (json) { try { at = Number(JSON.parse(json)._savedAt) || 0; } catch (e) { json = null; } }
+    // v19.50 : on lit seulement la date (un texte échappé ne peut pas être confondu avec la clé)
+    if (json) (json.match(/"_savedAt":\d+/g) || []).forEach(function(m) { at = Math.max(at, Number(m.slice(11))); });
     var plusRecente = json && (!lsAt || at > lsAt || (at === lsAt && lsLite));
     _idbPret = true;
     if (plusRecente) {
       _idbAttente = null;           // écritures faites sur l'ancienne copie : ignorées
       loadDB(json);
-      try { syncAccountsToCDSAndFormateurs(); } catch (e) {}
+      try { syncAccountsToCDSAndFormateurs(true); } catch (e) {}   // listes déduites : inutile de tout réécrire
       try { if (currentAccount) { renderHome(); refreshActiveScreen(); } } catch (e) {}
-    } else {
+    } else if (_idbAttente !== null || !json || at !== lsAt) {
       idbEcrire(_idbAttente !== null ? _idbAttente : JSON.stringify(db));
     }
   }).catch(function() { _idbPret = false; });
 }
 // Quitter l'app ou passer en arrière-plan : on écrit tout de suite
-document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'hidden') idbVider(); });
-window.addEventListener('pagehide', idbVider);
+document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'hidden') sauverMaintenant(); });
+window.addEventListener('pagehide', sauverMaintenant);
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
 
 function loadDB(depuisJson) {
@@ -4413,6 +4428,7 @@ function loadDB(depuisJson) {
   try {
     const s = depuisJson || localStorage.getItem(DB_KEY);
     if (s) { db = JSON.parse(s); lsAt = Number(db._savedAt) || 0; lsLite = !!db._lite; delete db._lite; }
+    if (!depuisJson) _lsAllege = lsLite;
   } catch(e) {}
   if (!depuisJson) idbVerifierCopie(lsAt, lsLite);
   ensureDbStructure();
@@ -4456,13 +4472,35 @@ function dbSizeReport() {
   return txt;
 }
 
+// v19.50 : plusieurs saveDB() dans la même action = une seule écriture, faite dès que
+// l'action se termine. saveDBDiffere() : journal d'activité, écrit au plus tard 1,5 s après.
+var _saveDemande = false, _saveTimer = null, _dbTaille = 0;
+var _lsAllege = false;   // localStorage plein : il ne contient qu'une copie sans photos
 function saveDB() {
-  if (_apercu) return; // mode « voir comme » : rien n'est enregistré
+  if (_apercu || _saveDemande) return; // mode « voir comme » : rien n'est enregistré
+  _saveDemande = true;
+  Promise.resolve().then(function() { if (_saveDemande) ecrireDB(); });
+}
+function saveDBDiffere() {
+  if (_lsAllege) { saveDB(); return; }   // pas d'écriture au moment de quitter : la copie complète n'aurait pas le temps de suivre
+  if (_apercu || _saveDemande || _saveTimer) return;
+  _saveTimer = setTimeout(ecrireDB, 1500);
+}
+// Écrit tout de suite ce qui attend (appli quittée ou mise en arrière-plan)
+function sauverMaintenant() {
+  if (_saveDemande || _saveTimer) ecrireDB();
+  idbVider();
+}
+function ecrireDB() {
+  _saveDemande = false; clearTimeout(_saveTimer); _saveTimer = null;
+  if (_apercu) return;
   db._savedAt = Date.now();
   var _json = JSON.stringify(db);
+  _dbTaille = _json.length;
   idbEcrire(_json);
   try {
     localStorage.setItem(DB_KEY, _json);
+    _lsAllege = false;
   } catch (e) {
     // Mémoire pleine : la copie complète est dans le stockage étendu.
     // On garde ici une copie allégée (sans photos ni formations) pour le démarrage.
@@ -4471,7 +4509,7 @@ function saveDB() {
       try {
         var lite = JSON.parse(_json);
         (lite.rapports || []).forEach(function(r) { (r.answers || []).forEach(function(a) { if (a.photos) a.photos = []; }); });
-        lite.formations = []; lite._lite = true;
+        lite.formations = []; lite._lite = _lsAllege = true;
         localStorage.setItem(DB_KEY, JSON.stringify(lite));
         return;
       } catch (eLite) {
@@ -4804,10 +4842,6 @@ function renumberOptions(qid) {
   });
 }
 
-function setCorrect(qid, idx) {
-  // Legacy single-select (kept for compatibility)
-  toggleCorrect(qid, idx);
-}
 
 function toggleCorrect(qid, idx) {
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -5580,10 +5614,6 @@ function renderSectionsEditor() {
   }).join('');
 }
 
-function ajouterSectionOffre() {
-  sectionsDe(_editItoEnseigne).push({ emoji:'🎁', titre:'Nouvelle section', note:'', lignes:[] });
-  renderSectionsEditor();
-}
 
 function supprimerSectionOffre(si) {
   if (!demander('supprimerSectionOffre', 'Supprimer cette section ?', supprimerSectionOffre, this, arguments)) return;
@@ -5840,13 +5870,6 @@ var sujetText = encodeURIComponent(sujet);
 // ══════════════════════════════════════════════════════════
 // Vérifie via JSONP que le résultat est bien enregistré côté serveur (Sheets).
 // Réessaie quelques fois car l'écriture Sheets peut avoir une latence de propagation.
-function verifyResultSynced(resultId) {
-  return apiJsonp({}, { timeout: 8000, retries: 3 }).then(function(data) {
-    return !!(data && Array.isArray(data.results) && data.results.some(function(r) {
-      return String(r.id) === String(resultId);
-    }));
-  }).catch(function() { return false; });
-}
 async function syncResult(result) {
   const payload = {
     action:    'syncResult',
@@ -5888,11 +5911,6 @@ async function syncResult(result) {
   }
 }
 
-function openSyncPanel() {
-  if (typeof renderSyncCenter === 'function') renderSyncCenter();
-  document.getElementById('sync-panel').classList.add('open');
-  document.getElementById('sync-overlay').classList.add('open');
-}
 
 function closeSyncPanel() {
   document.getElementById('sync-panel').classList.remove('open');
@@ -5917,8 +5935,6 @@ async function syncNow() {
 // ══════════════════════════════════════════════════════════
 let dashFilter = 'Tous';
 
-/* renderDashboard : retirée (ménage) */
-/* setDashFilter : retirée (ménage) */
 // ══════════════════════════════════════════════════════════
 // EXPORT CSV
 // ══════════════════════════════════════════════════════════
@@ -5974,10 +5990,6 @@ var currentCDS = null;
 
 
 
-function logoutCDS() {
-  currentCDS = null;
-  logoutAccount();
-}
 
 function renderCDSDashboard() {
   if (!currentCDS) { goTo('screen-login'); return; }
@@ -6008,7 +6020,7 @@ function renderCDSDashboard() {
   var enseignes = new Set(myResults.map(function(r) { return r.enseigne; }));
 
   document.getElementById('cds-stat-total').textContent = total;
-  document.getElementById('cds-stat-rate').textContent = total ? Math.round(passed/total*100)+'%' : '—';'—';
+  document.getElementById('cds-stat-rate').textContent = total ? Math.round(passed/total*100)+'%' : '—';
   document.getElementById('cds-stat-month').textContent = thisMonth;
   document.getElementById('cds-stat-enseignes').textContent = enseignes.size;
 
@@ -6117,33 +6129,16 @@ function renderCDSFilteredResults() {
     return;
   }
   container.innerHTML = recent.map(function(r, idx) {
-    var quiz = db.quizzes.find(function(q){return q.id === r.quizId;});
     var answers = normalizeAnswers(r.answers);
     var hasDetail = answers.length > 0;
     var cardId = 'cds_hcard_' + idx + '_' + (r.id || idx).toString().replace(/[^a-z0-9]/gi,'');
-    var detailHTML = '';
-    if (hasDetail && quiz && quiz.questions) {
-      detailHTML = quiz.questions.map(function(q, qi) {
-        var ua = answers[qi];
-var corrects = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
-var selected = (Array.isArray(ua) ? ua : (ua !== null && ua !== undefined ? [ua] : [])).map(Number);
-var ok = corrects.length > 1
-  ? corrects.every(function(c){return selected.includes(c);}) && selected.every(function(s){return corrects.includes(s);})
-  : selected.includes(corrects[0]);
-        var answerText = selected.map(function(s){return escHtml(q.options[s]||'—');}).join(' + ') || '—';
-        return '<div class="answer-row">' +
-          '<span style="flex-shrink:0">' + (ok?'✅':'❌') + '</span>' +
-          '<span style="flex:1;color:var(--dark-gray)">' + escHtml(q.text) + '</span>' +
-          '<span style="font-weight:600;color:' + (ok?'var(--success)':'var(--brand)') + '">' + answerText + '</span>' +
-        '</div>';
-      }).join('');
-    }
+    if (hasDetail) _histDetails[cardId] = r;
     return '<div class="history-card" onclick="toggleHistory(' + jsq(cardId) + ')">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">' +
         '<div>' +
           '<div style="font-size:14px;font-weight:600">' + escHtml(r.quizName) + '</div>' +
           '<div style="font-size:12px;color:var(--dark-gray)">' + escHtml(r.enseigne) + ' · ' + escHtml(r.magasin) + (r.vendeur ? ' · 👤 ' + escHtml(r.vendeur) : '') + '</div>' +
-          '<div style="font-size:12px;color:var(--dark-gray);margin-top:2px">' + new Date(r.date).toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) + '</div>' +
+          '<div style="font-size:12px;color:var(--dark-gray);margin-top:2px">' + dateHeureCourte(r.date) + '</div>' +
         '</div>' +
         '<div style="text-align:center;flex-shrink:0">' +
           '<span class="score-pill ' + (r.pct>=70?'high':r.pct>=50?'mid':'low') + '">' + r.pct + '%</span>' +
@@ -6151,7 +6146,7 @@ var ok = corrects.length > 1
           '<div style="font-size:12px">' + (r.synced?'☁️':'⏳') + '</div>' +
         '</div>' +
       '</div>' +
-      (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-bottom:4px">Appuyez pour voir le détail →</div><div class="history-answers" id="' + cardId + '">' + detailHTML + '</div>' : '') +
+      (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-bottom:4px">Appuyez pour voir le détail →</div><div class="history-answers" id="' + cardId + '"></div>' : '') +
     '</div>';
   }).join('');
 }
@@ -6238,12 +6233,6 @@ function renderMesMagasins() {
       '<div style="font-size:12px;color:var(--dark-gray);text-align:center;margin-bottom:12px">Astuce : tapez un nom ou choisissez une enseigne pour aller plus vite</div>'
     : '');
   
-}
-function syncPDVCommentairesOnReconnect() {
-  try {
-    var lightPDV = db.pdvList.map(function(p) { return [p.name, p.enseigne, p.secteur, p.email || '', p.commentaire || '', p.email2 || '']; });
-    apiPost({ action:'syncAllPDV', pdvData:lightPDV }, { queue:true });
-  } catch(e) {}
 }
 // ══════════════════════════════════════════════════════════
 // FORMATIONS — documents PDF hébergés sur Drive
@@ -6607,12 +6596,6 @@ function goToCDSQuiz() {
 // ══════════════════════════════════════════════════════════
 // MANAGE CDS LIST
 // ══════════════════════════════════════════════════════════
-/* renderManageCDS : retirée (ménage) */
-/* showAddCDS : retirée (ménage) */
-/* hideCDSForm : retirée (ménage) */
-/* editCDS : retirée (ménage) */
-/* saveCDS : retirée (ménage) */
-/* deleteCDS : retirée (ménage) */
 // ══════════════════════════════════════════════════════════
 // RANKING MENSUEL
 // ══════════════════════════════════════════════════════════
@@ -6693,20 +6676,6 @@ window.addEventListener('online', function() {
   }, 1500);
 });
 
-async function autoSync() {
-  var pending = db.results.filter(function(r) { return !r.synced; });
-  if (!pending.length || !navigator.onLine) return;
-  var ok = 0;
-  for (var i = 0; i < pending.length; i++) {
-    var success = await syncResult(pending[i]);
-    if (success) ok++;
-  }
-  if (ok > 0) {
-    saveDB();
-    updateNetworkUI();
-    renderHome();
-  }
-}
 
 // ══════════════════════════════════════════════════════════
 // MANAGE SECTORS
@@ -6849,12 +6818,6 @@ function fmtDeleteQuiz(id) {
 }
 
 // ── Manage formateurs ─────────────────────────────────────────────────────────
-/* renderManageFormateurs : retirée (ménage) */
-/* showAddFormateur : retirée (ménage) */
-/* hideFormateurForm : retirée (ménage) */
-/* editFormateur : retirée (ménage) */
-/* saveFormateur : retirée (ménage) */
-/* deleteFormateur : retirée (ménage) */
 
 // ══════════════════════════════════════════════════════════
 // MANAGER QUIZ DETAIL — tous les questionnaires complétés
@@ -6912,33 +6875,13 @@ function renderMgrQuizDetail() {
   }
 
     container.innerHTML = sorted.map(function(r, idx) {
-    var quiz = db.quizzes.find(function(q) { return q.id === r.quizId; });
     var answers = normalizeAnswers(r.answers);
     var hasDetail = answers.length > 0;
     var cardId = 'mgr_detail_' + idx;
 
-    var detailHTML = '';
-    if (hasDetail && quiz && quiz.questions) {
-      detailHTML = quiz.questions.map(function(q, qi) {
-        var ua = answers[qi];
-var corrects = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
-var selected = (Array.isArray(ua) ? ua : (ua !== null && ua !== undefined ? [ua] : [])).map(Number);
-var ok = corrects.length > 1
-  ? corrects.every(function(c){return selected.includes(c);}) && selected.every(function(s){return corrects.includes(s);})
-  : selected.includes(corrects[0]);
-        var answerText = selected.map(function(s){return escHtml(q.options[s]||'—');}).join(' + ') || '—';
-        return '<div class="answer-row">' +
-          '<span style="flex-shrink:0">' + (ok?'✅':'❌') + '</span>' +
-          '<span style="flex:1;color:var(--dark-gray)">' + escHtml(q.text) + '</span>' +
-          '<span style="font-weight:600;color:' + (ok?'var(--success)':'var(--brand)') + '">' + answerText + '</span>' +
-        '</div>';
-      }).join('');
-    }
+    if (hasDetail) _histDetails[cardId] = r;
 
-    var dateStr = new Date(r.date).toLocaleDateString('fr-FR', {
-      day:'2-digit', month:'2-digit', year:'numeric',
-      hour:'2-digit', minute:'2-digit'
-    });
+    var dateStr = dateHeureCourte(r.date);
 
     return '<div class="history-card" onclick="toggleHistory(' + jsq(cardId) + ')">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">' +
@@ -6957,7 +6900,7 @@ var ok = corrects.length > 1
           '<div style="font-size:12px;margin-top:2px">' + (r.passed?'✅':'❌') + '</div>' +
         '</div>' +
       '</div>' +
-      (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-top:4px">▼ Voir le détail des réponses</div><div class="history-answers" id="' + cardId + '">' + detailHTML + '</div>' : '') +
+      (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-top:4px">▼ Voir le détail des réponses</div><div class="history-answers" id="' + cardId + '"></div>' : '') +
     '</div>';
   }).join('');
 }
@@ -7138,8 +7081,6 @@ function onMagasinSelectChange() {
   // No action needed — startQuiz reads cds-magasin-select directly
 }
 
-/* openMgrMenu : retirée (ménage) */
-/* toggleMgrMenu : retirée (ménage) */
 
 // ══════════════════════════════════════════════════════════
 // NAVIGATION WITH TRANSITIONS
@@ -7355,39 +7296,7 @@ if ('serviceWorker' in navigator) {
   setInterval(function() { if (document.visibilityState !== 'hidden') checkForAppUpdate(); }, 15 * 60 * 1000);
 }
 
-function showUpdatePopup() {
-  if (document.getElementById('update-popup')) return; // déjà affiché
-  // Filet de sécurité : mise à jour auto si pas de réaction en 10s
-  setTimeout(function() {
-    if (document.getElementById('update-popup')) applyUpdate();
-  }, 10000);
-  var overlay = document.createElement('div');
-  overlay.id = 'update-popup';
-  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:24px';
-  overlay.innerHTML =
-    '<div style="background:#fff;border-radius:16px;padding:24px;max-width:340px;width:100%;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,0.3)">' +
-      '<div style="font-size:40px;margin-bottom:8px">🔄</div>' +
-      '<div style="font-size:17px;font-weight:700;color:#222;margin-bottom:8px">Nouvelle version disponible</div>' +
-      '<div style="font-size:13px;color:#666;line-height:1.5;margin-bottom:20px">Une mise à jour de l\'application est prête. Rechargez pour en profiter.</div>' +
-      '<button onclick="applyUpdate()" style="width:100%;padding:12px;border:none;border-radius:10px;background:var(--brand);color:#fff;font-size:15px;font-weight:600;cursor:pointer">Mettre à jour</button>' +
-      '<button onclick="document.getElementById(\'update-popup\').remove()" style="width:100%;padding:10px;border:none;background:transparent;color:#999;font-size:13px;cursor:pointer;margin-top:6px">Plus tard</button>' +
-    '</div>';
-  document.body.appendChild(overlay);
-}
 
-function applyUpdate() {
-  var btn = document.querySelector('#update-popup button');
-  if (btn) btn.textContent = 'Mise à jour...';
-  // Vider tous les caches + désinscrire les SW + recharger
-  var tasks = [];
-  // v19.22 : on ne touche qu'aux caches et au Service Worker de CETTE appli (Canon et TCL partagent la même adresse)
-  var _cPfx = PFX.replace(/_$/, '') + '-focus-', _scope = location.href.replace(/[^\/]*([?#].*)?$/, '');
-  if (window.caches) tasks.push(caches.keys().then(function(k){ return Promise.all(k.filter(function(n){ return n.indexOf(_cPfx) === 0; }).map(function(n){ return caches.delete(n); })); }));
-  if (navigator.serviceWorker) tasks.push(navigator.serviceWorker.getRegistrations().then(function(r){ return Promise.all(r.filter(function(w){ return w.scope === _scope; }).map(function(w){ return w.unregister(); })); }));
-  Promise.all(tasks).catch(function(){}).then(function() {
-    setTimeout(function() { window.location.reload(true); }, 300);
-  });
-}
 // Prolonge la session sans ressaisie tant qu'elle est encore valable, et
 // met a jour les roles : un changement de role prend effet au plus tard ici.
 function renewSessionIfNeeded() {
@@ -7581,9 +7490,14 @@ document.addEventListener('visibilitychange', function() {
 // de demarrage ci-dessous.
 var SESSION_KEY = PFX + 'session';
 
+function quandPagePrete(f) {
+  if (document.readyState !== 'loading') { setTimeout(f, 0); return; }
+  document.addEventListener('DOMContentLoaded', function() { setTimeout(f, 0); });
+}
+
 try {
   loadDB();
-  syncAccountsToCDSAndFormateurs();
+  syncAccountsToCDSAndFormateurs(true);
   updateNetworkUI();
   // Appli en arrière-plan : pas de rafraîchissement inutile (batterie) ; mise à jour dès le retour
   setInterval(function() { if (document.visibilityState !== 'hidden') updateNetworkUI(); }, 5000);
@@ -7600,7 +7514,8 @@ try {
   var _bioBascule = _bioAuto && ((restoredAccount.beta === true) !== estBeta()) && !jetonResetDansUrl();
   if (_bioAuto) { try { bioVerrouiller(!_bioBascule); } catch(e) {} }
 
-  setTimeout(function() {
+  // v19.50 : dès que la page est entièrement lue (avant : 1,5 s d'attente fixe, parfois trop court)
+  quandPagePrete(function() {
     // Un lien de reinitialisation prime sur tout le reste, session comprise
     if (jetonResetDansUrl()) { ouvrirResetNouveau(); hideSplash(); return; }
     if (restoredAccount && _sessValid) {
@@ -7629,7 +7544,7 @@ try {
       goTo('screen-login');
       hideSplash();
     }
-  }, 1500);
+  });
 } catch(err) {
   console.error('INIT ERROR:', err);
   try {
@@ -7715,14 +7630,6 @@ window._managerLoggedIn = false;
 
 // L'acces manager depend desormais uniquement du role du compte connecte.
 // L'ancien code PIN en dur dans la source publique a ete supprime.
-function goToManager() {
-  if (!currentAccount || !(hasRole('manager') || hasRole('admin'))) {
-    showToast('\u274c Acc\u00e8s r\u00e9serv\u00e9 au manager');
-    return;
-  }
-  window._managerLoggedIn = true;
-  goTo(hasRole('manager') ? 'screen-mgr-dashboard' : 'screen-manager');
-}
 
 
 
@@ -7733,21 +7640,42 @@ function goToManager() {
 // ══════════════════════════════════════════════════════════
 let historyFilter = 'Tous';
 
-/* renderHistory : retirée (ménage) */
+// v19.50 : le détail d'une carte n'est construit que lorsqu'on l'ouvre
+var _histDetails = {};
+function detailReponsesHTML(r) {
+  var quiz = db.quizzes.find(function(q) { return q.id === r.quizId; });
+  if (!quiz || !quiz.questions) return '';
+  var answers = normalizeAnswers(r.answers);
+  return quiz.questions.map(function(q, qi) {
+    var ua = answers[qi];
+    var corrects = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
+    var selected = (Array.isArray(ua) ? ua : (ua !== null && ua !== undefined ? [ua] : [])).map(Number);
+    var ok = corrects.length > 1
+      ? corrects.every(function(c) { return selected.includes(c); }) && selected.every(function(s) { return corrects.includes(s); })
+      : selected.includes(corrects[0]);
+    var answerText = selected.map(function(s) { return escHtml(q.options[s] || '—'); }).join(' + ') || '—';
+    return '<div class="answer-row">' +
+      '<span style="flex-shrink:0">' + (ok ? '✅' : '❌') + '</span>' +
+      '<span style="flex:1;color:var(--dark-gray)">' + escHtml(q.text) + '</span>' +
+      '<span style="font-weight:600;color:' + (ok ? 'var(--success)' : 'var(--brand)') + '">' + answerText + '</span>' +
+    '</div>';
+  }).join('');
+}
+// Date + heure courtes : un seul formateur réutilisé (très coûteux à recréer pour chaque ligne)
+var _fmtDateHeure = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+function dateHeureCourte(v) { var d = new Date(v); return isNaN(d) ? 'Invalid Date' : _fmtDateHeure.format(d); }
+
 function toggleHistory(id) {
   const el = document.getElementById(id);
+  if (el && !el.firstChild && _histDetails[id]) el.innerHTML = detailReponsesHTML(_histDetails[id]);
   if (el) el.style.display = el.style.display === 'block' ? 'none' : 'block';
 }
 
-/* setHistoryFilter : retirée (ménage) */
 // ══════════════════════════════════════════════════════════
 // RÉCAP MENSUEL
 // ══════════════════════════════════════════════════════════
 let currentMonth = '';
 
-/* renderMonthly : retirée (ménage) */
-/* setMonthFilter : retirée (ménage) */
-/* exportMonthly : retirée (ménage) */
 // ══════════════════════════════════════════════════════════
 // MANAGER DASHBOARD
 // ══════════════════════════════════════════════════════════
@@ -8056,33 +7984,13 @@ function renderMgrDashboard() {
       detailContainer.innerHTML = '<div style="padding:16px;text-align:center;color:var(--dark-gray);font-size:13px">Aucun résultat</div>';
     } else {
       detailContainer.innerHTML = sorted.map(function(r, idx) {
-        var quiz = db.quizzes.find(function(q) { return q.id === r.quizId; });
         var answers = normalizeAnswers(r.answers);
         var hasDetail = answers.length > 0;
         var cardId = 'mgr_dash_detail_' + idx;
 
-        var detailHTML = '';
-        if (hasDetail && quiz && quiz.questions) {
-          detailHTML = quiz.questions.map(function(q, qi) {
-            var ua = answers[qi];
-var corrects = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
-var selected = (Array.isArray(ua) ? ua : (ua !== null && ua !== undefined ? [ua] : [])).map(Number);
-var ok = corrects.length > 1
-  ? corrects.every(function(c){return selected.includes(c);}) && selected.every(function(s){return corrects.includes(s);})
-  : selected.includes(corrects[0]);
-            var answerText = selected.map(function(s){return escHtml(q.options[s]||'—');}).join(' + ') || '—';
-            return '<div class="answer-row">' +
-              '<span style="flex-shrink:0">' + (ok?'✅':'❌') + '</span>' +
-              '<span style="flex:1;color:var(--dark-gray)">' + escHtml(q.text) + '</span>' +
-              '<span style="font-weight:600;color:' + (ok?'var(--success)':'var(--brand)') + '">' + answerText + '</span>' +
-            '</div>';
-          }).join('');
-        }
+    if (hasDetail) _histDetails[cardId] = r;
 
-        var dateStr = new Date(r.date).toLocaleDateString('fr-FR', {
-          day:'2-digit', month:'2-digit', year:'numeric',
-          hour:'2-digit', minute:'2-digit'
-        });
+        var dateStr = dateHeureCourte(r.date);
 
         return '<div class="history-card" onclick="toggleHistory(' + jsq(cardId) + ')">' +
           '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">' +
@@ -8100,7 +8008,7 @@ var ok = corrects.length > 1
               '<div style="font-size:12px;margin-top:2px">' + (r.passed?'✅':'❌') + '</div>' +
             '</div>' +
           '</div>' +
-          (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-top:4px">▼ Voir le détail des réponses</div><div class="history-answers" id="' + cardId + '">' + detailHTML + '</div>' : '') +
+          (hasDetail ? '<div style="font-size:12px;color:var(--coral);margin-top:4px">▼ Voir le détail des réponses</div><div class="history-answers" id="' + cardId + '"></div>' : '') +
         '</div>';
       }).join('');
     }
@@ -9090,7 +8998,7 @@ function logEvent(event, details) {
     // Cap local à 200 entrées pour ne pas exploser localStorage
     db.pendingLogs.push(entry);
     if (db.pendingLogs.length > 200) db.pendingLogs = db.pendingLogs.slice(-200);
-    try { saveDB(); } catch(e) {}
+    try { if (entry.event === 'js-error') saveDB(); else saveDBDiffere(); } catch(e) {}
     if (navigator.onLine) flushPendingLogs();
   } catch(e) {}
 }
@@ -9105,7 +9013,7 @@ function flushPendingLogs() {
   apiPost({ action: 'logDeviceEvent', logs: batch }).then(function() {
     // no-cors : on ne peut pas lire la réponse → on considère envoyé
     db.pendingLogs = (db.pendingLogs || []).slice(batch.length);
-    try { saveDB(); } catch(e) {}
+    try { saveDBDiffere(); } catch(e) {}
     _flushingLogs = false;
     if (db.pendingLogs && db.pendingLogs.length) setTimeout(flushPendingLogs, 500);
   }).catch(function() {
@@ -9504,7 +9412,7 @@ function renderSyncCenter() {
     ? 'Dernière importation : ' + new Date(lastImport).toLocaleDateString('fr-FR', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
     : 'Dernière importation : jamais';
   var _li = document.getElementById('sync-last-import');
-  _li.textContent += ' · Mémoire : ' + Math.round(JSON.stringify(db).length/1024) + ' Ko';
+  _li.textContent += ' · Mémoire : ' + Math.round((_dbTaille || JSON.stringify(db).length)/1024) + ' Ko';
   _li.onclick = function(){ infoModal('📊 Mémoire locale\n\n' + dbSizeReport()); };
 
   // Update home summary
@@ -9515,24 +9423,6 @@ function renderSyncCenter() {
   }
 }
 
-async function syncCenterSend() {
-  if (!isOnline) { showToast('❌ Pas de réseau'); return; }
-  const btn = document.getElementById('sync-send-btn');
-  btn.textContent = '⏳ Envoi en cours…'; btn.disabled = true;
-  const pending = db.results.filter(r => !r.synced);
-  if (pending.length === 0) { showToast('✅ Tout est déjà synchronisé'); btn.textContent = '🔄 Synchroniser maintenant'; btn.disabled = false; return; }
-  let ok = 0;
-  for (const r of pending) {
-    const success = await syncResult(r);
-    if (success) ok++;
-  }
-  saveDB();
-  updateNetworkUI();
-  renderSyncCenter();
-  renderHome();
-  btn.textContent = '🔄 Synchroniser maintenant'; btn.disabled = false;
-  showToast(`✅ ${ok} résultat${ok>1?'s':''} envoyé${ok>1?'s':''}`);
-}
 
 async function syncCenterReset() {
   if (!isOnline) { showToast('❌ Pas de réseau'); return; }
@@ -9753,10 +9643,11 @@ var deletedF = db.deletedFormationIds || [];
 
   // Always save and refresh after import
   let added = 0;
+  const idsConnus = new Set(db.results.map(x => x.id));
   if (data.results && Array.isArray(data.results)) {
     data.results.forEach(r => {
       const rid = r.id || r.ID || '';
-      const exists = db.results.find(x => x.id === rid);
+      const exists = idsConnus.has(rid);
       if (!exists && rid) {
         var parsedAnswers = [];
         try {
@@ -9771,6 +9662,7 @@ var deletedF = db.deletedFormationIds || [];
   }
 }
         } catch(e) {}
+        idsConnus.add(rid);
         db.results.push({
           id: rid,
           quizId: r.quizId || '',
@@ -9811,15 +9703,6 @@ var deletedF = db.deletedFormationIds || [];
 }
 
 // Import uniquement l'onglet Comptes (utilise au demarrage pour le login)
-function importAccountsOnly() {
-  return apiJsonp({}, { timeout: 12000 }).then(function(data) {
-    if (data && Array.isArray(data.accounts) && data.accounts.length) {
-      db.accounts = data.accounts;
-      syncAccountsToCDSAndFormateurs();
-      saveDB();
-    }
-  });
-}
 
 function importViaScript(opts) {
   // Le serveur renvoie un numéro de version des données. Si rien n'a bougé
@@ -9882,13 +9765,6 @@ function getInitials(name) {
   return name.substring(0,2).toUpperCase();
 }
 
-function getRoleBadgesHTML(roles) {
-  if (!roles || !roles.length) return '';
-  var labels = {manager:'Manager', admin:'Admin', cds:P('libCDS'), formateur:'Formateur', referent:'Référent'};
-  return roles.map(function(r) {
-    return '<span class="role-badge ' + r + '">' + escHtml(roleLabel(r)) + '</span>';
-  }).join('');
-}
 
 function hasRole(role) {
   return currentAccount && currentAccount.roles && currentAccount.roles.indexOf(role) !== -1;
@@ -10221,7 +10097,7 @@ function bridgeAccountToLegacy() {
 
 // Derive db.cdsList and db.formateursList from db.accounts
 // so all existing code that reads these arrays keeps working
-function syncAccountsToCDSAndFormateurs() {
+function syncAccountsToCDSAndFormateurs(sansEnregistrer) {
   if (!db.accounts || !db.accounts.length) return;
   db.cdsList = db.accounts
     .filter(function(a) { return (a.roles||[]).indexOf('cds') !== -1; })
@@ -10229,7 +10105,7 @@ function syncAccountsToCDSAndFormateurs() {
   db.formateursList = db.accounts
     .filter(function(a) { return (a.roles||[]).indexOf('formateur') !== -1; })
     .map(function(a) { return { id: a.id, name: a.name, pin: a.pin }; });
-  saveDB();
+  if (!sansEnregistrer) saveDB();
 }
 
 // ════════════════════════════════════════════════════════
@@ -10455,9 +10331,6 @@ function libelleTrimestre(code) {
 function moisCourant() {
   var d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
-}
-function libelleMois() {
-  return new Date().toLocaleDateString('fr-FR', { month: 'long' });
 }
 
 // Outils : voir outilsListe() / liensVisibles() dans le module de configuration v5
@@ -11013,6 +10886,7 @@ function voirCommeCompte(idx) {
   var acc = db.accounts[idx];
   if (!acc) return;
   if (String(acc.id) === String(currentAccount.id)) { showToast('C\'est déjà votre compte'); return; }
+  sauverMaintenant();             // rien ne doit rester en attente avant la lecture seule
   _apercu = { vrai: currentAccount };
   currentAccount = JSON.parse(JSON.stringify(acc));
   delete currentAccount.password;
@@ -11874,11 +11748,6 @@ function confPdvActifs() {
 function confEnseignes() {
   var l = [];
   confPdvActifs().forEach(function(p) { if (p.enseigne && l.indexOf(p.enseigne) === -1 && confPromosEnCours(p.enseigne).length) l.push(p.enseigne); });
-  return l.sort();
-}
-function confMagasins(ens) {
-  var l = [];
-  confPdvActifs().forEach(function(p) { if (p.enseigne === ens && p.name && l.indexOf(p.name) === -1) l.push(p.name); });
   return l.sort();
 }
 function confOpt(liste, val, vide) {
@@ -13596,7 +13465,8 @@ function plvImportLK(input) {
 var _plvXS = null;
 function plvXlsxStyle() {
   if (_plvXS) return Promise.resolve(_plvXS);
-  return new Promise(function(resolve) {
+  // Le module principal d'abord : les deux versions utilisent le même nom (XLSX)
+  return chargerExcel().then(function() { return new Promise(function(resolve) {
     var orig = window.XLSX, sc = document.createElement('script');
     sc.src = 'libs/xlsx.bundle.js';
     sc.onload = function() { _plvXS = window.XLSX; window.XLSX = orig; resolve(_plvXS); };
@@ -13605,7 +13475,7 @@ function plvXlsxStyle() {
       window.XLSX = orig; resolve(null);
     };
     document.head.appendChild(sc);
-  });
+  }); });
 }
 function plvExport(cat) {
   if (!plvItems(cat).length) { showToast('❌ Aucune PLV active en ' + cat); return; }
@@ -15652,7 +15522,6 @@ function synLibMois(m) {
   if (!m) return 'Toutes les périodes';
   var p = String(m).split('-'); return p.length === 2 ? CC_MOIS[+p[1] - 1] + ' ' + p[0] : m;
 }
-function synChoix(k, v) { _syn[k] = v; if (k === 'tpl') { _syn.mois = _syn.moisAuto ? '' : _syn.mois; } synRendu(); }
 // Regroupe les lignes d'un template par question
 function synGrouper(lignes, tpl) {
   var champs = [], parId = {}, parLib = {};
@@ -16229,10 +16098,15 @@ function liveImporter(ajout) {
 }
 
 // ── Accueil : bandeau « quiz live ouvert » ──
+var _liveReq = { t: 0, compte: '', p: null };
 function liveBandeau() {
   var c = document.getElementById('home-role-cards');
   if (!c || !currentAccount || !aAcces('live') || !navigator.onLine || _apercu) return;
-  apiPostJSON({ action: 'liveEtat' }).then(function(v) {
+  // v19.50 : l'accueil se redessine plusieurs fois au démarrage → même réponse réutilisée 5 s
+  if (!_liveReq.p || _liveReq.compte !== currentAccount.id || Date.now() - _liveReq.t > 5000) {
+    _liveReq = { t: Date.now(), compte: currentAccount.id, p: apiPostJSON({ action: 'liveEtat' }) };
+  }
+  _liveReq.p.then(function(v) {
     var ex = document.getElementById('live-bandeau'); if (ex) ex.remove();
     if (!v || v.status !== 'ok' || v.phase === 'aucune' || v.phase === 'fin') return;
     var cc = document.getElementById('home-role-cards'); if (!cc) return;
@@ -16377,17 +16251,6 @@ setTimeout(function() { if (!navigator.onLine) return; ['libs/pdf.min.js', 'libs
 <script>
 // Récupère un document via l'Apps Script (session de l'appli) : jamais de lien Drive
 var _fichiersApp = {};
-function fichierAppBlob(id, nom) {
-  if (_fichiersApp[id]) return Promise.resolve(_fichiersApp[id]);
-  return apiPostJSON({ action: 'getCommFichier', id: id }).then(function(res) {
-    if (!res || res.status !== 'ok') throw new Error((res && res.message) || 'indisponible');
-    var bin = atob(res.data), a = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
-    var f = { nom: res.nom || nom || 'document.pdf', blob: new Blob([a], { type: res.mime || 'application/pdf' }) };
-    _fichiersApp[id] = f;
-    return f;
-  });
-}
 function appliInstallee() {
   try { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; } catch (e) { return false; }
 }
@@ -18138,8 +18001,6 @@ function veilleMasques() {
   return { marques: s(m.marques), gammes: s(m.gammes), produits: s(m.produits) };
 }
 function veilleExclues() { var e = (veilleCache().ref || {}).exclues; return Array.isArray(e) ? e : []; }
-function veilleMarqueMasquee(marque, M) { M = M || veilleMasques(); return !!M.marques[veilleNorm(marque)]; }
-function veilleGammeMasquee(marque, gamme, M) { M = M || veilleMasques(); return !!M.gammes[veilleNorm(marque) + '|' + veilleNorm(gamme)]; }
 function veilleProduitMasque(p, M) {
   M = M || veilleMasques();
   return !!(M.produits[p.cle] || (p.marque && M.marques[veilleNorm(p.marque)]) || (p.gamme && M.gammes[veilleNorm(p.marque) + '|' + veilleNorm(p.gamme)]));
