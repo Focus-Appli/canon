@@ -19508,5 +19508,720 @@ function cfgRenduAcces() {
 }
 </script>
 
+<!-- ═══════ AMÉLIORATIONS OUTILS (v19.51 beta) ═══════ -->
+<style>
+  .ao-note { background:rgba(25,118,210,0.08); border-left:3px solid #1976D2; border-radius:8px; padding:10px 12px; font-size:13px; line-height:1.45; margin-bottom:12px; }
+  .ao-lien { background:none; border:0; padding:0; color:var(--brand); font-weight:700; font-size:13px; cursor:pointer; text-decoration:underline; }
+  .ao-ligne { display:flex; align-items:center; gap:10px; padding:11px 0; border-top:1px solid var(--light-gray); }
+  .ao-ligne:first-child { border-top:0; }
+  .ao-piste { height:7px; border-radius:4px; background:var(--light-gray); overflow:hidden; margin:6px 0 5px; }
+  .ao-piste > div { height:100%; background:var(--brand); }
+  .ao-choix { max-height:190px; overflow-y:auto; border:1px solid var(--beige); border-radius:10px; padding:4px 10px; margin-top:8px; }
+  .ao-choix label { display:flex; align-items:center; gap:8px; padding:7px 0; font-size:13px; cursor:pointer; }
+  .ao-bloc { border:1px solid var(--beige); border-radius:12px; padding:11px 12px; margin-bottom:10px; }
+  .ao-bloc > summary { cursor:pointer; font-size:13px; font-weight:700; }
+  .ao-num { flex-shrink:0; width:26px; height:26px; border-radius:50%; background:var(--brand); color:#fff; font-size:13px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+</style>
+<script>
+// Bloc autonome : il enveloppe les fonctions existantes sans les modifier.
+// Retour arrière : supprimer tout ce bloc (jusqu'à « FIN AMÉLIORATIONS OUTILS »).
+
+function aoLocal(cle, val) {
+  try {
+    if (val === undefined) return JSON.parse(localStorage.getItem(cle) || 'null');
+    if (val === null) localStorage.removeItem(cle); else localStorage.setItem(cle, JSON.stringify(val));
+    return true;
+  } catch (e) { return val === undefined ? null : false; }
+}
+
+// ══════════════════════════════════════════════════════════
+// 1. RAPPORTS : BROUILLON AUTOMATIQUE + MODIFICATION FIABLE
+// Textes dans localStorage, photos dans une petite base à part (IndexedDB).
+// ══════════════════════════════════════════════════════════
+var _rb = { cle: null, base: '', timer: null, anciennes: {}, envois: {}, db: null };
+
+function rbStock() { return PFX + 'rap_brouillons_' + (currentAccount ? currentAccount.id : ''); }
+function rbListe() {
+  var o = aoLocal(rbStock()) || {}, limite = Date.now() - 30 * 86400000, n = 0;
+  Object.keys(o).forEach(function(k) { if (!o[k] || o[k].t < limite) { delete o[k]; rbPhotos(k, null); n++; } });
+  if (n) aoLocal(rbStock(), o);
+  return o;
+}
+function rbBase() {
+  return new Promise(function(ok, ko) {
+    if (_rb.db) return ok(_rb.db);
+    if (!window.indexedDB) return ko(new Error('idb'));
+    var rq = indexedDB.open(PFX + 'brouillons', 1);
+    rq.onupgradeneeded = function() { rq.result.createObjectStore('photos'); };
+    rq.onsuccess = function() { _rb.db = rq.result; ok(_rb.db); };
+    rq.onerror = function() { ko(rq.error); };
+  });
+}
+// rbPhotos(cle) lit ; rbPhotos(cle, objet) écrit ; rbPhotos(cle, null) efface
+function rbPhotos(cle, val) {
+  var id = rbStock() + '|' + cle;
+  return rbBase().then(function(b) {
+    return new Promise(function(ok) {
+      var tx = b.transaction('photos', val === undefined ? 'readonly' : 'readwrite'), s = tx.objectStore('photos');
+      var rq = val === undefined ? s.get(id) : val === null ? s.delete(id) : s.put(val, id);
+      rq.onsuccess = function() { ok(rq.result); };
+      rq.onerror = tx.onabort = function() { ok(null); };
+    });
+  }).catch(function() { return null; });
+}
+function rbCopiePhotos() {
+  var o = {};
+  Object.keys(rapportPhotos).forEach(function(k) { if (rapportPhotos[k] && rapportPhotos[k].length) o[k] = rapportPhotos[k].slice(); });
+  return o;
+}
+// État du formulaire affiché
+function rbLire() {
+  var o = { mag: document.getElementById('rapport-fill-magasin').value, date: document.getElementById('rapport-fill-date').value, ch: {}, loc: {}, ph: {} };
+  ((currentRapportTemplate && currentRapportTemplate.fields) || []).forEach(function(f) {
+    if (f.type === 'yesno' || f.type === 'qcm') {
+      o.ch[f.id] = [].slice.call(document.getElementsByName('rfield_' + f.id)).filter(function(x) { return x.checked; }).map(function(x) { return x.value; });
+    } else if (f.type !== 'photo') {
+      var el = document.getElementById('rfield_' + f.id);
+      o.ch[f.id] = el ? el.value : '';
+    }
+    var l = document.getElementById('photo-loc_' + f.id);
+    if (l && l.value) o.loc[f.id] = l.value;
+    o.ph[f.id] = (rapportPhotos[f.id] || []).map(function(p) { return p.length + p.slice(-24); });
+  });
+  return o;
+}
+function rbRemplir(o) {
+  if (o.mag !== undefined) document.getElementById('rapport-fill-magasin').value = o.mag;
+  if (o.date) document.getElementById('rapport-fill-date').value = o.date;
+  Object.keys(o.ch || {}).forEach(function(id) {
+    var v = o.ch[id];
+    if (Array.isArray(v)) [].slice.call(document.getElementsByName('rfield_' + id)).forEach(function(x) { x.checked = v.indexOf(x.value) !== -1; });
+    else { var el = document.getElementById('rfield_' + id); if (el) el.value = v; }
+  });
+}
+// Vignettes d'une question, redessinées à partir de rapportPhotos
+function rbVignettes(fid, lieu) {
+  var w = document.getElementById('photos_' + fid);
+  if (!w) return;
+  var l = rapportPhotos[fid] || [], loc = document.getElementById('photo-loc_' + fid);
+  [].slice.call(w.children).forEach(function(x) { if (!x.classList.contains('photo-add-btn')) x.remove(); });
+  l.forEach(function(p, i) {
+    var d = document.createElement('div');
+    d.style.cssText = 'position:relative;display:inline-block';
+    d.innerHTML = '<img alt="Photo" class="photo-thumb" /><button type="button" style="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;background:var(--brand);color:white;border:2px solid white;font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;line-height:1">✕</button>';
+    d.querySelector('img').src = p;
+    d.querySelector('button').onclick = function() { removeRapportPhoto(fid, i); };
+    w.insertBefore(d, w.querySelector('.photo-add-btn'));
+  });
+  if (l.length && !loc) {
+    var ld = document.createElement('div');
+    ld.style.cssText = 'margin-top:8px';
+    ld.innerHTML = '<input class="form-input" id="photo-loc_' + eh(fid) + '" placeholder="📍 Nom du magasin (où la photo a été prise)" />';
+    w.parentNode.insertBefore(ld, w.nextSibling);
+    loc = ld.firstChild;
+  }
+  if (loc && lieu) loc.value = lieu;
+  if (!l.length && loc) loc.parentNode.remove();
+}
+// Remplace l'ancienne : après une suppression, chaque croix vise de nouveau la bonne photo
+removeRapportPhoto = function(fid, i) {
+  if (!rapportPhotos[fid]) return;
+  rapportPhotos[fid].splice(i, 1);
+  rbVignettes(fid);
+  showToast('🗑️ Photo supprimée');
+};
+
+function rbActif() {
+  var s = document.getElementById('screen-rapport-new'), f = document.getElementById('rapport-step-fill');
+  return !!(_rb.cle && currentAccount && !_apercu && currentRapportTemplate && s && s.classList.contains('active') && f && f.style.display !== 'none');
+}
+function rbSauver() {
+  clearTimeout(_rb.timer); _rb.timer = null;
+  if (!rbActif()) return;
+  var o = rbLire(), sig = JSON.stringify(o), l = rbListe();
+  if (sig === _rb.dernier) return;
+  _rb.dernier = sig;
+  if (sig === _rb.base) { rbEffacer(_rb.cle); rbEtat(''); return; }
+  var sigPh = JSON.stringify(o.ph);
+  l[_rb.cle] = { t: Date.now(), tpl: currentRapportTemplate.id, nom: currentRapportTemplate.name, ens: currentRapportTemplate.enseigne, mag: o.mag, date: o.date, ch: o.ch, loc: o.loc,
+    np: Object.keys(o.ph).reduce(function(n, k) { return n + o.ph[k].length; }, 0) };
+  var ok = aoLocal(rbStock(), l);
+  if (sigPh !== _rb.sigPh) { _rb.sigPh = sigPh; rbPhotos(_rb.cle, rbCopiePhotos()); }
+  rbEtat(ok ? '💾 Brouillon enregistré à ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '⚠️ Mémoire du téléphone pleine : brouillon non enregistré');
+}
+function rbPlanifier() { if (!_rb.cle) return; clearTimeout(_rb.timer); _rb.timer = setTimeout(rbSauver, 600); }
+function rbEffacer(cle) {
+  var l = rbListe();
+  if (l[cle]) { delete l[cle]; aoLocal(rbStock(), l); }
+  rbPhotos(cle, null);
+}
+function rbEtat(t) {
+  var z = document.getElementById('rb-etat');
+  if (!z) {
+    var c = document.getElementById('rapport-fill-fields');
+    if (!c) return;
+    z = document.createElement('div'); z.id = 'rb-etat';
+    z.style.cssText = 'font-size:12px;color:var(--dark-gray);text-align:center;margin:4px 0 10px;min-height:16px';
+    c.parentNode.insertBefore(z, c.nextSibling);
+  }
+  z.textContent = t;
+}
+function rbNote(html) {
+  var z = document.getElementById('rb-note'), c = document.getElementById('rapport-fill-fields');
+  if (!z && c) { z = document.createElement('div'); z.id = 'rb-note'; c.parentNode.insertBefore(z, c); }
+  if (z) z.innerHTML = html;
+}
+// Appelé une fois le formulaire affiché : reprend le brouillon s'il existe, puis surveille la saisie
+function rbDemarrer(cle, note) {
+  _rb.cle = null; clearTimeout(_rb.timer);
+  _rb.base = JSON.stringify(rbLire()); _rb.dernier = _rb.base; _rb.sigPh = JSON.stringify(rbLire().ph);
+  rbEtat(''); rbNote(note || '');
+  var tpl = currentRapportTemplate, b = rbListe()[cle];
+  if (!b) { _rb.cle = cle; return Promise.resolve(false); }
+  rbRemplir(b);
+  return rbPhotos(cle).then(function(ph) {
+    if (currentRapportTemplate !== tpl) return false;      // écran quitté entre-temps
+    if (ph) Object.keys(ph).forEach(function(k) { if (document.getElementById('photos_' + k)) { rapportPhotos[k] = ph[k].slice(); rbVignettes(k, (b.loc || {})[k]); } });
+    var o = rbLire(); _rb.dernier = JSON.stringify(o); _rb.sigPh = JSON.stringify(o.ph);
+    _rb.cle = cle;
+    rbNote((note || '') + '<div class="ao-note">📝 Brouillon du ' + dateHeureCourte(b.t) + ' repris. <button type="button" class="ao-lien" onclick="rbRepartir()">Repartir de zéro</button></div>');
+    return true;
+  });
+}
+function rbRepartir() {
+  confirmerModal('Effacer ce brouillon et repartir de zéro ?', function() {
+    var cle = _rb.cle, id = editingRapportId, tpl = currentRapportTemplate;
+    _rb.cle = null; clearTimeout(_rb.timer); rbEffacer(cle);
+    if (id) { editRapport(id); return; }
+    rbOuvrirModele(tpl.id);
+  }, { ok: 'Repartir de zéro', danger: true });
+}
+function rbOuvrirModele(tplId) {
+  var tpl = (db.templates || []).find(function(t) { return t.id === tplId; });
+  if (!tpl) { showToast('❌ Ce modèle de rapport n\'existe plus'); return; }
+  currentRapportTemplate = tpl; rapportPhotos = {};
+  document.getElementById('rapport-fill-date').value = jourLocal(new Date());
+  document.getElementById('rapport-fill-magasin').value = '';
+  document.getElementById('rapport-step-choose').style.display = 'none';
+  document.getElementById('rapport-step-fill').style.display = 'block';
+  renderRapportFillFields();
+  rbDemarrer('n:' + tpl.id);
+}
+function rbReprendre(cle) {
+  if (cle.indexOf('e:') === 0) editRapport(cle.slice(2));
+  else rbOuvrirModele(cle.slice(2));
+}
+function rbJeter(cle) {
+  confirmerModal('Supprimer ce brouillon ?', function() { rbEffacer(cle); rbRendreListe(); });
+}
+function rbRendreListe() {
+  var c = document.getElementById('rapport-step-choose'), z = document.getElementById('rb-liste');
+  if (!c) return;
+  if (!z) { z = document.createElement('div'); z.id = 'rb-liste'; c.insertBefore(z, c.firstChild); }
+  var l = rbListe(), k = Object.keys(l).sort(function(a, b) { return l[b].t - l[a].t; });
+  z.innerHTML = !k.length ? '' : '<div class="section-label">Brouillons à terminer</div><div class="cc-card" style="padding:4px 14px">' + k.map(function(x) {
+    var b = l[x];
+    return '<div class="ao-ligne"><div style="flex:1;min-width:0;cursor:pointer" onclick="rbReprendre(' + jsq(x) + ')"><div style="font-size:14px;font-weight:600">' + escHtml(b.mag || b.nom || 'Rapport') + '</div>' +
+      '<div style="font-size:12px;color:var(--dark-gray)">' + escHtml([b.ens, b.nom].filter(Boolean).join(' · ')) + '<br>' + (x.indexOf('e:') === 0 ? 'Modification · ' : '') + dateHeureCourte(b.t) + (b.np ? ' · ' + b.np + ' photo' + (b.np > 1 ? 's' : '') : '') + '</div></div>' +
+      '<button type="button" class="btn btn-primary btn-sm" style="width:auto" onclick="rbReprendre(' + jsq(x) + ')">Reprendre</button>' +
+      '<button type="button" class="btn-icon danger" aria-label="Supprimer le brouillon" onclick="rbJeter(' + jsq(x) + ')">🗑️</button></div>';
+  }).join('') + '</div>';
+}
+
+(function() {
+  var _init = initRapportNew, _start = startRapportFill, _submit = submitRapport, _post = apiPostJSON, _faire = aFaireListe;
+
+  initRapportNew = function() { _rb.cle = null; _rb.anciennes = {}; clearTimeout(_rb.timer); _init(); rbRendreListe(); };
+
+  startRapportFill = function() {
+    _rb.cle = null; clearTimeout(_rb.timer); _rb.anciennes = {};
+    _start();
+    if (currentRapportTemplate && document.getElementById('rapport-step-fill').style.display !== 'none') rbDemarrer('n:' + currentRapportTemplate.id);
+  };
+
+  // Remplace l'ancienne modification : mêmes champs qu'à la création, réponses et photos reprises
+  editRapport = function(id) {
+    var r = (db.rapports || []).find(function(x) { return x.id === id; });
+    if (!r) { showToast('❌ Rapport introuvable'); return; }
+    var tpl = (db.templates || []).find(function(t) { return t.id === r.templateId; });
+    if (!tpl) { showToast('❌ Template introuvable — impossible de modifier'); return; }
+    var rep = Array.isArray(r.answers) ? r.answers : [], par = {};
+    rep.forEach(function(a) { if (a && a.fieldId) par[a.fieldId] = a; });
+    _rb.cle = null; clearTimeout(_rb.timer); _rb.anciennes = {};
+    editingRapportId = id;
+    rapportPhotos = {};
+    // Photo obligatoire déjà dans le document : on ne la redemande pas
+    var n = 0;
+    currentRapportTemplate = Object.assign({}, tpl, { fields: (tpl.fields || []).map(function(f, i) {
+      var a = par[f.id] || (rep[i] && !rep[i].fieldId ? rep[i] : {}), locales = (a.photos || []).length;
+      par[f.id] = a;
+      var deja = f.type === 'photo' && r.docUrl && !locales ? parseInt(a.answer, 10) || 0 : 0;
+      if (r.docUrl) _rb.anciennes[f.id] = { n: deja, loc: a.photoLocation || '' };
+      n += deja;
+      return deja && f.required ? Object.assign({}, f, { required: false }) : f;
+    }) });
+    document.getElementById('rapport-step-choose').style.display = 'none';
+    document.getElementById('rapport-step-fill').style.display = 'block';
+    renderRapportFillFields();
+    var o = { mag: r.magasin || '', date: toISODate(r.date) || '', ch: {} };
+    currentRapportTemplate.fields.forEach(function(f) {
+      var a = par[f.id], v = String(a.answer === undefined || a.answer === null ? '' : a.answer);
+      if (f.type === 'yesno') o.ch[f.id] = [v];
+      else if (f.type === 'qcm') o.ch[f.id] = (f.options || []).filter(function(x) { return x.trim() && (', ' + v + ', ').indexOf(', ' + x + ', ') !== -1; });
+      else if (f.type !== 'photo') o.ch[f.id] = v;
+      if (a.photos && a.photos.length) { rapportPhotos[f.id] = a.photos.slice(); rbVignettes(f.id, a.photoLocation); }
+    });
+    rbRemplir(o);
+    goTo('screen-rapport-new');
+    rbDemarrer('e:' + id, r.docUrl ? '<div class="ao-note">Les photos déjà envoyées restent dans le document' + (n ? ' (' + n + ')' : '') + '. Ajoutez seulement les nouvelles.</div>' : '');
+  };
+
+  submitRapport = function() {
+    var cle = _rb.cle, id = editingRapportId, t0 = new Date().toISOString();
+    rbSauver();
+    if (id) _rb.envois[id] = { rev: Date.now(), anciennes: _rb.anciennes };
+    var res = _submit.apply(this, arguments);
+    // Rapport bien enregistré dans l'appli : le brouillon n'a plus de raison d'être
+    var fait = (db.rapports || []).some(function(r) { return r.createdAt >= t0 && (!id || r.id === id); });
+    if (fait) { _rb.cle = null; clearTimeout(_rb.timer); if (cle) rbEffacer(cle); }
+    else if (id) delete _rb.envois[id];
+    return res;
+  };
+
+  apiPostJSON = function(p) {
+    var r = p && p.action === 'generateRapport' && p.rapport, e = r && _rb.envois[r.id];
+    if (e) {
+      delete _rb.envois[r.id];
+      r.rev = e.rev;                       // indique au serveur de corriger le document existant
+      (r.answers || []).forEach(function(a) {
+        var x = e.anciennes[a.fieldId]; if (!x) return;
+        if (a.type === 'photo' && x.n) a.answer = (x.n + (a.photos || []).length) + ' photo(s)';
+        if (!a.photoLocation && !(a.photos || []).length) a.photoLocation = x.loc;
+      });
+      saveDB();
+    }
+    var res = _post.apply(this, arguments);
+    if (r && r.rev) res = res.then(function(x) {
+      if (x && x.deduped) setTimeout(function() { infoModal('Vos réponses sont enregistrées, mais le Google Doc n\'a pas été mis à jour : le serveur n\'a pas encore la nouvelle version.'); }, 900);
+      return x;
+    });
+    return res;
+  };
+
+  aFaireListe = function() {
+    var l = _faire(), b = currentAccount && !_apercu ? rbListe() : {}, n = Object.keys(b).length;
+    if (n) l.push({ ic: '📝', t: n > 1 ? n + ' rapports à terminer' : 'Rapport à terminer', s: n > 1 ? 'Brouillons enregistrés sur cet appareil' : [b[Object.keys(b)[0]].ens, b[Object.keys(b)[0]].mag].filter(Boolean).join(' · ') || 'Brouillon enregistré sur cet appareil', go: "goTo('screen-rapport-new')" });
+    return l;
+  };
+
+  var zone = document.getElementById('rapport-step-fill');
+  if (zone) {
+    zone.addEventListener('input', rbPlanifier);
+    zone.addEventListener('change', rbPlanifier);
+    new MutationObserver(rbPlanifier).observe(document.getElementById('rapport-fill-fields'), { childList: true, subtree: true });   // photos
+  }
+  document.addEventListener('visibilitychange', function() { if (document.hidden) rbSauver(); });
+  window.addEventListener('pagehide', rbSauver);
+  var _goTo = goTo;
+  goTo = function() { if (_rb.timer) rbSauver(); return _goTo.apply(this, arguments); };
+})();
+
+// ══════════════════════════════════════════════════════════
+// 2. QUIZ : RÉPONSES MÉLANGÉES + QUESTIONS LES PLUS RATÉES
+// ══════════════════════════════════════════════════════════
+// Seul l'affichage change : les réponses gardent leur numéro d'origine partout ailleurs.
+function qmOrdre(q) {
+  var o = q.options.map(function(t, i) { return i; }), t = q.options.map(function(x) { return String(x || '').trim(); });
+  var refLettre = /\br[ée]ponses?\s+[A-H1-8]\b/i;
+  if (t.length < 2 || (t.length === 2 && t.every(function(x) { return /^(oui|non|vrai|faux)\b/i.test(x); })) || refLettre.test(q.text || '') || refLettre.test(q.explanation || '')) return o;   // Oui/Non, Vrai/Faux
+  if (t.some(function(x) { return refLettre.test(x) || /^[A-H]\s*(,|et|ou|\+|&|\/)\s*[A-H]\b/.test(x); })) return o;   // « A et B »
+  if (t.every(function(x) { return /^[^a-zà-ÿ]*\d[\d\s.,]*\s*\S{0,8}$/i.test(x); })) return o;                // suite de chiffres
+  var fin = o.filter(function(i) { return /^(tou(te)?s\b|aucun|les (deux|trois|quatre)|ni l|je ne sais)|ci-dessus|pr[ée]c[ée]dent/i.test(t[i]); });
+  var mel = o.filter(function(i) { return fin.indexOf(i) === -1; });
+  for (var i = mel.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), x = mel[i]; mel[i] = mel[j]; mel[j] = x; }
+  return mel.concat(fin);
+}
+(function() {
+  var _rq = renderQuestion;
+  renderQuestion = function() {
+    var r = _rq.apply(this, arguments), q = currentQuiz && currentQuiz.questions[currentQIdx];
+    if (!q || !Array.isArray(q.options)) return r;
+    qmOrdre(q).forEach(function(orig, place) {
+      var b = document.getElementById('opt_' + orig); if (!b) return;
+      b.style.order = place + 1;
+      var l = b.querySelector('.quiz-option-letter'); if (l) l.textContent = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[place];
+    });
+    return r;
+  };
+})();
+
+function qrCalcul(results) {
+  var g = {};
+  results.forEach(function(r) {
+    var quiz = (db.quizzes || []).find(function(q) { return q.id === r.quizId; });
+    var qs = quiz && Array.isArray(quiz.questions) ? quiz.questions : null, rep = normalizeAnswers(r.answers);
+    if (!qs || !rep.length || rep.length !== qs.length) return;       // réponses non gardées ou quiz modifié depuis
+    qs.forEach(function(q, i) {
+      var ua = rep[i], cor = (q.correctAnswers && q.correctAnswers.length > 1 ? q.correctAnswers : [q.correct]).map(Number);
+      var sel = (Array.isArray(ua) ? ua : ua !== null && ua !== undefined ? [ua] : []).map(Number);
+      var ok = sel.length === cor.length && cor.every(function(c) { return sel.indexOf(c) !== -1; });
+      var k = quiz.id + '|' + i, o = g[k] = g[k] || { quiz: quiz.name, quizId: quiz.id, q: q.text, bonne: cor.map(function(c) { return q.options[c]; }).filter(Boolean).join(' + '), n: 0, ko: 0, faux: {} };
+      o.n++;
+      if (!ok) { o.ko++; sel.forEach(function(s) { if (cor.indexOf(s) === -1 && q.options[s]) o.faux[q.options[s]] = (o.faux[q.options[s]] || 0) + 1; }); }
+    });
+  });
+  return Object.keys(g).map(function(k) {
+    var o = g[k], f = Object.keys(o.faux).sort(function(a, b) { return o.faux[b] - o.faux[a]; })[0];
+    o.taux = Math.round(o.ko / o.n * 100); o.pire = f || ''; o.pireN = f ? o.faux[f] : 0;
+    return o;
+  }).filter(function(o) { return o.ko; }).sort(function(a, b) { return (b.n >= 3) - (a.n >= 3) || b.taux - a.taux || b.ko - a.ko; });
+}
+var _qr = { quiz: {}, tout: {}, src: {} };
+function qrRendre(id) {
+  var z = document.getElementById(id); if (!z) return;
+  var l = qrCalcul(_qr.src[id] || []), noms = {}, choix = _qr.quiz[id] || '';
+  l.forEach(function(o) { noms[o.quizId] = o.quiz; });
+  if (choix && !noms[choix]) choix = _qr.quiz[id] = '';
+  if (!l.length) { z.innerHTML = '<div style="padding:12px;text-align:center;font-size:13px;color:var(--dark-gray)">Aucune erreur à montrer sur cette période.</div>'; return; }
+  var vus = l.filter(function(o) { return !choix || o.quizId === choix; }), max = _qr.tout[id] ? vus.length : 5;
+  z.innerHTML = '<select class="form-select" style="font-size:13px;margin-bottom:8px" aria-label="Quiz" onchange="_qr.quiz[' + jsq(id) + ']=this.value;qrRendre(' + jsq(id) + ')"><option value="">Tous les quiz</option>' +
+      Object.keys(noms).sort(function(a, b) { return String(noms[a]).localeCompare(String(noms[b])); }).map(function(k) { return '<option value="' + eh(k) + '"' + (k === choix ? ' selected' : '') + '>' + escHtml(noms[k]) + '</option>'; }).join('') + '</select>' +
+    vus.slice(0, max).map(function(o) {
+      return '<div style="padding:10px 0;border-top:1px solid var(--light-gray)"><div style="display:flex;gap:10px"><div style="flex:1;font-size:13.5px;font-weight:600;line-height:1.4">' + escHtml(o.q) + '</div>' +
+        '<div style="font-size:15px;font-weight:700;color:var(--brand)">' + o.taux + '%</div></div>' +
+        '<div class="ao-piste"><div style="width:' + o.taux + '%"></div></div>' +
+        '<div style="font-size:12px;color:var(--dark-gray);line-height:1.5">' + o.ko + ' erreur' + (o.ko > 1 ? 's' : '') + ' sur ' + o.n + ' réponse' + (o.n > 1 ? 's' : '') + (choix ? '' : ' · ' + escHtml(o.quiz)) +
+        (o.pire ? '<br>Erreur la plus fréquente : ' + escHtml(o.pire) : '') + '<br>Bonne réponse : <b>' + escHtml(o.bonne) + '</b></div></div>';
+    }).join('') +
+    (vus.length > 5 ? '<button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="_qr.tout[' + jsq(id) + ']=!_qr.tout[' + jsq(id) + '];qrRendre(' + jsq(id) + ')">' + (_qr.tout[id] ? 'Voir moins' : 'Voir les ' + vus.length + ' questions') + '</button>' : '');
+}
+(function() {
+  var _cc0 = renderCentreControle, _cds = renderCDSDashboard;
+  renderCentreControle = function(filtered) {
+    var r = _cc0.apply(this, arguments), t = document.getElementById('mgr-table-quiz'), d = t && t.closest('details');
+    if (d && !document.getElementById('qr-mgr')) d.insertAdjacentHTML('afterend', '<details class="cc-acc cc-card" open><summary><span>🎯 Questions les plus ratées</span></summary><div class="cc-acc-body"><div id="qr-mgr"></div></div></details>');
+    _qr.src['qr-mgr'] = filtered; qrRendre('qr-mgr');
+    return r;
+  };
+  renderCDSDashboard = function() {
+    var r = _cds.apply(this, arguments), t = document.getElementById('cds-table-enseigne');
+    if (!t || !currentCDS) return r;
+    if (!document.getElementById('qr-cds')) t.insertAdjacentHTML('afterend', '<div class="section-label">Questions les plus ratées par mes vendeurs</div><div class="cc-card" id="qr-cds"></div>');
+    _qr.src['qr-cds'] = _cdsAllResults; qrRendre('qr-cds');
+    return r;
+  };
+})();
+
+// ══════════════════════════════════════════════════════════
+// 3. DONNÉES PARTAGÉES (fiches flash, liens des promos, concurrents)
+// ══════════════════════════════════════════════════════════
+var AO_CLE = PFX + 'outils_plus', AO_ATT = PFX + 'outils_attente', _ao = { enCours: false, envoi: false };
+function aoAttente() { return aoLocal(AO_ATT) || {}; }
+function aoTous() {
+  var o = Object.assign({}, (aoLocal(AO_CLE) || {}).el || {}), a = aoAttente();
+  Object.keys(a).forEach(function(k) { if (a[k].v) o[k] = Object.assign({ attente: true }, a[k].v); else delete o[k]; });
+  return o;
+}
+function aoLire(cle) { return aoTous()[cle] || null; }
+function aoRafraichir() {
+  var s = document.querySelector('.screen.active');
+  if (s && s.id === 'screen-formations') ffRendre();
+}
+function aoCharger(force) {
+  var c = aoLocal(AO_CLE) || {};
+  if (_ao.enCours || !navigator.onLine || !sessionToken() || _apercu) return;
+  if (!force && c.maj && Date.now() - c.maj < 5 * 60000 && !Object.keys(aoAttente()).length) return;
+  _ao.enCours = true;
+  aoEnvoyer().then(function() { return apiPostJSON({ action: 'outilsLire' }); }).then(function(r) {
+    _ao.enCours = false;
+    if (r && r.status === 'ok' && r.elements) aoLocal(AO_CLE, { el: r.elements, maj: Date.now() });
+    aoRafraichir();
+  }).catch(function() { _ao.enCours = false; });
+}
+// Envoie ce qui attend, un élément après l'autre ; ce qui échoue par le réseau reste en attente
+function aoEnvoyer() {
+  if (!navigator.onLine || _ao.envoi) return Promise.resolve();
+  var a = aoAttente();
+  _ao.envoi = true;
+  return Object.keys(a).reduce(function(p, k) {
+    return p.then(function() {
+      return apiPostJSON({ action: 'outilsSauver', cle: k, valeur: a[k].v }).then(function(r) {
+        var refus = r && r.status === 'error' && (r.code === 403 || /invalide|requis/.test(r.message || ''));
+        if (!(r && r.status === 'ok') && !refus) return;
+        var b = aoAttente();
+        if (b[k] && b[k].t === a[k].t) { delete b[k]; aoLocal(AO_ATT, b); }     // pas remodifié entre-temps
+        if (refus) { if (r.code !== 403) showToast('⚠️ ' + r.message); return; }
+        var c = aoLocal(AO_CLE) || { el: {} }; c.el = c.el || {};
+        if (r.valeur) c.el[k] = r.valeur; else delete c.el[k];
+        aoLocal(AO_CLE, c);
+      });
+    });
+  }, Promise.resolve()).catch(function() {}).then(function() {
+    _ao.envoi = false;
+    // Élément ajouté pendant l'envoi : on l'envoie à la suite
+    if (Object.keys(aoAttente()).some(function(k) { return !a[k]; })) return aoEnvoyer();
+  });
+}
+function aoSauver(cle, valeur) {
+  if (_apercu) { signalerApercu(); return; }
+  var a = aoAttente(); a[cle] = { v: valeur, t: Date.now() + Math.random() };
+  aoLocal(AO_ATT, a);
+  aoEnvoyer().then(aoRafraichir);
+}
+window.addEventListener('online', function() { if (currentAccount && Object.keys(aoAttente()).length) aoEnvoyer().then(aoRafraichir); });
+
+// ══════════════════════════════════════════════════════════
+// 4. PROMOS : PRIX DU CONCURRENT, FORMATION ET QUIZ LIÉS
+// ══════════════════════════════════════════════════════════
+function pcNom(n) { return veilleNorm(String(n || '').replace(/\(copie\)/gi, '')); }
+function pcEstProduit(p, cle) { return p.cle === cle || p.cle.split(' ~ ')[0] === cle; }
+// Derniers prix relevés des concurrents choisis, dans les enseignes de la promo
+function pcPrix(promo) {
+  var c = aoLire('conc:' + pcNom(promo.name));
+  if (!c || !aAcces('veille')) return [];
+  var ens = (promo.enseignes || []).map(veilleNorm), notre = parseFloat(String(promo.price || '').replace(',', '.')), out = [];
+  veilleProduits(veilleTous()).forEach(function(p) {
+    if (!c.produits.some(function(k) { return pcEstProduit(p, k); })) return;
+    p.ensL.forEach(function(e) {
+      if (ens.indexOf(veilleNorm(e.nom)) === -1) return;
+      var pr = veillePromoActive(e.dernier) ? veillePromo(e.dernier) : null, px = pr !== null ? pr : e.prix;
+      out.push({ nom: [p.marque, p.nom].filter(function(x, i) { return x && (i || veilleNorm(p.nom).indexOf(veilleNorm(x)) !== 0); }).join(' '), ens: e.nom, prix: px, promo: pr !== null, fixe: e.prix, date: e.dernier.date, ecart: notre > 0 ? Math.round((notre - px) * 100) / 100 : null });
+    });
+  });
+  return out.sort(function(a, b) { return a.ens.localeCompare(b.ens) || a.prix - b.prix; });
+}
+function pcEcart(x) {
+  if (x.ecart === null) return '';
+  if (!x.ecart) return '<span style="color:var(--dark-gray)">même prix</span>';
+  return '<span style="font-weight:700;color:' + (x.ecart < 0 ? 'var(--success)' : 'var(--brand)') + '">nous : ' + veilleEuro(Math.abs(x.ecart)) + (x.ecart < 0 ? ' moins cher' : ' plus cher') + '</span>';
+}
+function pcVoir(id) {
+  var p = (db.promos || []).find(function(x) { return x.id === id; }); if (!p) return;
+  var l = pcPrix(p), h = '<div style="font-size:16px;font-weight:700">🔎 Face à ' + escHtml(p.name) + '</div><div style="font-size:13px;color:var(--dark-gray);margin:4px 0 12px">' + (p.price ? 'Notre prix promo : <b>' + veilleEuro(parseFloat(String(p.price).replace(',', '.'))) + '</b> · ' : '') + 'derniers prix relevés dans la même enseigne</div>', ens = null;
+  l.forEach(function(x) {
+    if (x.ens !== ens) { ens = x.ens; h += '<div class="section-label" style="margin-top:12px">' + escHtml(ens) + '</div>'; }
+    h += '<div style="padding:8px 0;border-top:1px solid var(--light-gray);font-size:13.5px"><div style="display:flex;gap:10px"><span style="flex:1">' + escHtml(x.nom) + '</span><b>' + veilleEuro(x.prix) + '</b></div>' +
+      '<div style="font-size:12px;color:var(--dark-gray);margin-top:2px">' + (x.promo ? '🏷️ en promo (prix habituel ' + veilleEuro(x.fixe) + ') · ' : '') + 'relevé le ' + formatDateFR(x.date) + (x.ecart === null ? '' : ' · ' + pcEcart(x)) + '</div></div>';
+  });
+  ouvrirModalParam(h + '<button class="btn btn-secondary" style="margin-top:14px" onclick="fermerModalParam()">Fermer</button>');
+}
+function pcFiche(promo) {
+  var n = pcNom(promo.name), t = aoTous();
+  return Object.keys(t).filter(function(k) { return k.indexOf('flash:') === 0 && n && veilleNorm(t[k].produit) === n; })[0] || '';
+}
+function pcOuvrirQuiz(id) {
+  var q = (db.quizzes || []).find(function(x) { return x.id === id; });
+  goTo('screen-cds');
+  setTimeout(function() {
+    var s = document.getElementById('cds-gamme-filter');
+    if (s && q && q.gamme) { s.value = q.gamme; renderCDSQuizList(); }
+    if (q) showToast('📝 Choisissez le magasin, puis « ' + q.name + ' »');
+  }, 80);
+}
+
+// Champs ajoutés au formulaire promo
+var _pf = { nom: '', touche: false };
+function pfListe(id, titre, items, choisis, vide, recherche) {
+  var n = items.filter(function(x) { return choisis(x.v); }).length;
+  items.sort(function(a, b) { return choisis(b.v) - choisis(a.v) || String(a.t).localeCompare(String(b.t)); });
+  return '<details class="ao-bloc" id="' + id + '"><summary>' + titre + ' <span class="pf-nb" style="color:var(--dark-gray);font-weight:400">' + (n ? '(' + n + ')' : '') + '</span></summary>' +
+    (!items.length ? '<div style="font-size:12px;color:var(--dark-gray);margin-top:8px">' + vide + '</div>' :
+      (recherche && items.length > 8 ? '<input class="form-input" style="margin-top:8px" placeholder="🔍 Rechercher…" oninput="pfFiltrer(this)" />' : '') +
+      '<div class="ao-choix">' + items.map(function(x) { return '<label><input type="checkbox" value="' + eh(x.v) + '"' + (choisis(x.v) ? ' checked' : '') + ' /> <span>' + escHtml(x.t) + '</span></label>'; }).join('') + '</div>') + '</details>';
+}
+function pfFiltrer(inp) {
+  var m = veilleNorm(inp.value);
+  [].slice.call(inp.parentNode.querySelectorAll('.ao-choix label')).forEach(function(l) { l.style.display = !m || veilleNorm(l.textContent).indexOf(m) !== -1 ? '' : 'none'; });
+}
+function pfCoches(id) { return [].slice.call(document.querySelectorAll('#' + id + ' .ao-choix input:checked')).map(function(x) { return x.value; }); }
+function pfConcurrents() {
+  var c = aoLire('conc:' + pcNom(_pf.nom)), l = c ? c.produits : [];
+  return pfListe('pf-conc', '🔎 Produits concurrents', veilleProduits(veilleTous()).map(function(p) { return { v: p.cle, t: [p.marque, p.gamme, p.nom].filter(Boolean).join(' · ') }; }),
+    function(v) { return l.some(function(k) { return k === v || v.split(' ~ ')[0] === k; }); }, 'Aucun produit dans la veille concurrentielle pour l\'instant.', true);
+}
+function pfRendre(promoId) {
+  var z = document.getElementById('promo-form-plus'), h = document.getElementById('promo-form-id');
+  if (!z) { z = document.createElement('div'); z.id = 'promo-form-plus'; h.parentNode.insertBefore(z, h);
+    z.addEventListener('change', function(e) { var d = e.target.closest('details'); if (!d) return; if (d.id === 'pf-conc') _pf.touche = true; var n = d.querySelectorAll('.ao-choix input:checked').length; d.querySelector('.pf-nb').textContent = n ? '(' + n + ')' : ''; }); }
+  var li = (promoId && aoLire('lien:' + promoId)) || {}, fo = li.formations || [], qz = li.quiz || [];
+  z.innerHTML = '<div class="form-label" style="margin-bottom:8px">Autour de cette promo (facultatif)</div>' + (moduleActif('veille') ? pfConcurrents() : '') +
+    pfListe('pf-form', '🎓 Formations liées', (db.formations || []).filter(function(f) { return f.fileId; }).map(function(f) { return { v: f.id, t: f.title || 'Sans titre' }; }), function(v) { return fo.indexOf(v) !== -1; }, 'Aucun document de formation.', true) +
+    pfListe('pf-quiz', '📝 Quiz liés', (db.quizzes || []).map(function(q) { return { v: q.id, t: q.name }; }), function(v) { return qz.indexOf(v) !== -1; }, 'Aucun quiz.', true);
+}
+(function() {
+  var _form = showPromoForm, _save = savePromo, _del = deletePromo, _tip = showPromoTooltip;
+  showPromoForm = function(id, copie) {
+    var r = _form.apply(this, arguments);
+    _pf = { nom: document.getElementById('promo-form-name').value, touche: false };
+    pfRendre(id);          // une copie reprend aussi les liens
+    return r;
+  };
+  var nom = document.getElementById('promo-form-name');
+  if (nom) nom.addEventListener('change', function() {
+    // Produit déjà connu : ses concurrents sont repris tout seuls
+    if (_pf.touche || !document.getElementById('pf-conc')) return;
+    _pf.nom = nom.value; document.getElementById('pf-conc').outerHTML = pfConcurrents();
+  });
+  savePromo = function() {
+    var id = document.getElementById('promo-form-id').value, name = document.getElementById('promo-form-name').value, avant = (db.promos || []).length;
+    var plus = document.getElementById('promo-form-plus'), li = { formations: pfCoches('pf-form'), quiz: pfCoches('pf-quiz') }, co = pfCoches('pf-conc'), aConc = !!document.getElementById('pf-conc');
+    var r = _save.apply(this, arguments);
+    if (!plus || document.getElementById('promo-form-panel').style.display !== 'none') return r;      // saisie refusée
+    if (!id && db.promos.length > avant) id = db.promos[db.promos.length - 1].id;
+    if (!id) return r;
+    var a = aoLire('lien:' + id) || { formations: [], quiz: [] };
+    if (JSON.stringify([a.formations, a.quiz].map(function(x) { return (x || []).slice().sort(); })) !== JSON.stringify([li.formations, li.quiz].map(function(x) { return x.slice().sort(); })))
+      aoSauver('lien:' + id, li.formations.length || li.quiz.length ? li : null);
+    if (aConc && _pf.touche && pcNom(name)) aoSauver('conc:' + pcNom(name), co.length ? { produits: co } : null);
+    return r;
+  };
+  deletePromo = function(id) {
+    var r = _del.apply(this, arguments);
+    if (!(db.promos || []).some(function(p) { return p.id === id; }) && aoLire('lien:' + id)) aoSauver('lien:' + id, null);
+    return r;
+  };
+  showPromoTooltip = function(el, id) {
+    var r = _tip.apply(this, arguments), d = document.getElementById('promo-tooltip'), p = (db.promos || []).find(function(x) { return x.id === id; });
+    if (!d || !p) return r;
+    var h = '', li = aoLire('lien:' + id) || {}, ferme = 'document.getElementById(\'promo-tooltip\').remove();', prix = pcPrix(p), ff = pcFiche(p);
+    var ligne = function(ic, t, clic) { return '<button type="button" onclick="' + ferme + clic + '" style="display:block;width:100%;text-align:left;background:none;border:0;padding:4px 0;font:inherit;color:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + ic + ' ' + escHtml(t) + ' ›</button>'; };
+    if (prix.length) {
+      h += prix.slice(0, 2).map(function(x) { return '<div style="margin-bottom:4px">🔎 ' + escHtml(x.nom) + ' : <b>' + veilleEuro(x.prix) + '</b>' + (x.promo ? ' 🏷️' : '') + '<br><span style="font-size:12px">' + escHtml(x.ens) + (x.ecart === null ? '' : ' · ' + pcEcart(x)) + '</span></div>'; }).join('');
+      h += ligne('', prix.length > 2 ? 'Voir les ' + prix.length + ' prix concurrents' : 'Voir le détail des prix', 'pcVoir(' + jsq(id) + ')');
+    }
+    if (ff && aAcces('formation')) h += ligne('⚡', 'Fiche flash', 'ffVoir(' + jsq(ff) + ')');
+    if (aAcces('formation')) (li.formations || []).forEach(function(f) { var o = _getFormation(f); if (o) h += ligne('🎓', o.title || 'Formation', 'openFormationPdf(' + jsq(f) + ')'); });
+    if (aAcces('quiz')) (li.quiz || []).forEach(function(q) { var o = (db.quizzes || []).find(function(x) { return x.id === q; }); if (o) h += ligne('📝', o.name, 'pcOuvrirQuiz(' + jsq(q) + ')'); });
+    if (!h) return r;
+    d.insertAdjacentHTML('beforeend', '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #eee">' + h + '</div>');
+    d.style.maxHeight = (window.innerHeight - 20) + 'px'; d.style.overflowY = 'auto';
+    var b = d.getBoundingClientRect();
+    if (b.bottom > window.innerHeight - 10) d.style.top = Math.max(10, window.innerHeight - 10 - b.height) + 'px';
+    return r;
+  };
+})();
+
+// ══════════════════════════════════════════════════════════
+// 5. COMMANDE PLV : REPRENDRE MA DERNIÈRE COMMANDE
+// ══════════════════════════════════════════════════════════
+(function() {
+  var _rp = renderPlv;
+  renderPlv = function() {
+    var r = _rp.apply(this, arguments), h = document.getElementById('plv-head');
+    if (h && plvData().plv.length) h.insertAdjacentHTML('beforeend', '<button type="button" class="btn btn-secondary" style="margin-bottom:12px" onclick="plvReprendre(this)">↩️ Reprendre ' + (String(_plvCdsId) === String(currentAccount && currentAccount.id) ? 'ma' : 'sa') + ' dernière commande ' + eh(_plvCat) + '</button>');
+    return r;
+  };
+})();
+function plvReprendre(b) {
+  if (!navigator.onLine) { showToast('⚠️ Connexion requise'); return; }
+  var cds = _plvCdsId, cat = _plvCat;
+  if (b) { b.disabled = true; b.textContent = '⏳ Recherche…'; }
+  apiPostJSON({ action: 'plvDerniere', cdsId: cds, categorie: cat }).then(function(r) {
+    if (cds !== _plvCdsId || cat !== _plvCat) return;
+    renderPlv();
+    if (!r || r.status !== 'ok') { if (!r || r.code !== 403) showToast('⚠️ Dernière commande indisponible pour le moment'); return; }
+    if (!r.lignes.length) { infoModal('Aucune commande ' + cat + ' passée n\'est archivée pour l\'instant.'); return; }
+    var actifs = {}; plvItems(cat).forEach(function(p) { actifs[String(p.code)] = p; });
+    var bon = r.lignes.filter(function(l) { return actifs[l.code] && l.qty > 0; }), perdus = r.lignes.length - bon.length;
+    if (!bon.length) { infoModal('Les références de cette commande ne sont plus au catalogue.'); return; }
+    var court = bon.filter(function(l) { return l.qty > (+actifs[l.code].stock || 0) - plvOthersQty(l.code); }).length;
+    confirmerModal('Commande du ' + formatDateFR(r.date) + ' : ' + bon.length + ' référence' + (bon.length > 1 ? 's' : '') + '.' +
+      (perdus ? '\n' + perdus + ' référence' + (perdus > 1 ? 's ne sont' : ' n\'est') + ' plus au catalogue.' : '') +
+      (court ? '\n⚠️ Stock insuffisant pour ' + court + ' référence' + (court > 1 ? 's' : '') + ' : à ajuster.' : '') +
+      (Object.keys(_plvDraft).length ? '\nElle remplacera les quantités affichées.' : '') + '\nRien n\'est envoyé avant « Enregistrer ».', function() {
+        _plvDraft = {}; bon.forEach(function(l) { _plvDraft[l.code] = l.qty; });
+        _plvDirty = true; renderPlv();
+        showToast('↩️ Quantités reprises, à vérifier puis enregistrer');
+      }, { ok: 'Reprendre' });
+  }).catch(function() { renderPlv(); showToast('⚠️ Échec réseau'); });
+}
+
+// ══════════════════════════════════════════════════════════
+// 6. FORMATION : FICHES FLASH PAR PRODUIT
+// ══════════════════════════════════════════════════════════
+var _ff = { vue: 'docs' };
+function ffListe() {
+  var t = aoTous();
+  return Object.keys(t).filter(function(k) { return k.indexOf('flash:') === 0; }).map(function(k) { return Object.assign({ cle: k }, t[k]); })
+    .sort(function(a, b) { return String(a.gamme || 'zzz').localeCompare(String(b.gamme || 'zzz')) || a.produit.localeCompare(b.produit); });
+}
+function ffVue(v) { _ff.vue = v; ffRendre(); }
+function ffRendre() {
+  var c = document.querySelector('#screen-formations > .content'); if (!c) return;
+  var o = document.getElementById('ff-onglets'), z = document.getElementById('ff-zone');
+  if (!o) {
+    o = document.createElement('div'); o.id = 'ff-onglets'; o.style.cssText = 'display:flex;gap:8px;margin-bottom:12px';
+    c.insertBefore(o, c.firstChild);
+    z = document.createElement('div'); z.id = 'ff-zone'; c.appendChild(z);
+  }
+  var l = ffListe(), flash = _ff.vue === 'flash';
+  o.innerHTML = [['docs', '📚 Documents'], ['flash', '⚡ Fiches flash' + (l.length ? ' (' + l.length + ')' : '')]].map(function(x) {
+    var on = _ff.vue === x[0];
+    return '<button type="button" onclick="ffVue(\'' + x[0] + '\')" style="flex:1;padding:10px;border-radius:12px;font-size:13px;font-weight:700;cursor:pointer;border:1px solid ' + (on ? 'var(--brand)' : 'var(--beige)') + ';background:' + (on ? 'var(--brand)' : 'var(--white)') + ';color:' + (on ? '#fff' : 'var(--charcoal)') + '">' + x[1] + '</button>';
+  }).join('');
+  [].slice.call(c.children).forEach(function(x) { if (x !== o && x !== z) x.style.display = flash ? 'none' : (x.id === 'formation-cat-tabs' || !x.id ? 'flex' : ''); });
+  var ajout = document.getElementById('btn-new-formation');
+  if (ajout) ajout.style.display = canEditFormations() && !flash ? 'block' : 'none';
+  z.style.display = flash ? '' : 'none';
+  if (!flash) return;
+  var q = document.getElementById('ff-q'), val = q ? q.value : '', focus = q && document.activeElement === q;
+  z.innerHTML = (canEditFormations() ? '<button type="button" class="btn btn-primary mb-12" onclick="ffEditer()">+ Nouvelle fiche flash</button>' : '') +
+    (l.length > 5 ? '<input class="form-input" id="ff-q" style="margin-bottom:12px" placeholder="🔍 Produit ou gamme…" oninput="ffFiltrer()" />' : '') +
+    (l.length ? l.map(function(f) {
+      return '<div class="quiz-card ff-carte" onclick="ffVoir(' + jsq(f.cle) + ')"><div class="quiz-card-icon">⚡</div><div class="quiz-card-body"><div class="quiz-card-title">' + escHtml(f.produit) + '</div>' +
+        '<div class="quiz-card-meta">' + escHtml(f.gamme || '') + (f.attente ? ' ⏳ envoi en attente' : '') + '</div></div><div class="quiz-card-arrow">›</div></div>';
+    }).join('') : '<div class="empty-state"><div class="empty-state-icon">⚡</div><div class="empty-state-title">Aucune fiche flash</div><div class="empty-state-sub">3 arguments, 2 questions à poser et 1 erreur à éviter, à relire au pied du rayon.</div></div>');
+  q = document.getElementById('ff-q');
+  if (q) { q.value = val; if (focus) q.focus(); ffFiltrer(); }
+}
+function ffFiltrer() {
+  var q = document.getElementById('ff-q'), m = veilleNorm(q ? q.value : '');
+  [].slice.call(document.querySelectorAll('.ff-carte')).forEach(function(x) { x.style.display = !m || veilleNorm(x.textContent).indexOf(m) !== -1 ? '' : 'none'; });
+}
+function ffVoir(cle) {
+  var f = aoLire(cle); if (!f) { showToast('❌ Fiche introuvable'); return; }
+  var num = function(l, sig) { return l.map(function(x, i) { return '<div style="display:flex;gap:10px;padding:8px 0;font-size:15px;line-height:1.45"><span class="ao-num"' + (sig ? ' style="background:var(--charcoal)"' : '') + '>' + (i + 1) + '</span><span style="flex:1">' + escHtml(x) + '</span></div>'; }).join(''); };
+  ouvrirModalParam('<div style="font-size:12px;color:var(--dark-gray)">⚡ Fiche flash' + (f.gamme ? ' · ' + escHtml(f.gamme) : '') + '</div><div style="font-size:20px;font-weight:700;margin-bottom:12px">' + escHtml(f.produit) + '</div>' +
+    '<div class="section-label">À dire</div>' + num(f.args || []) +
+    ((f.questions || []).length ? '<div class="section-label" style="margin-top:10px">À demander au client</div>' + num(f.questions, true) : '') +
+    (f.erreur ? '<div class="section-label" style="margin-top:10px">À éviter</div><div style="background:rgba(var(--brand-rgb),0.08);border-radius:10px;padding:12px;font-size:15px;line-height:1.45">⚠️ ' + escHtml(f.erreur) + '</div>' : '') +
+    (canEditFormations() ? '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-secondary" style="flex:1" onclick="ffEditer(' + jsq(cle) + ')">✏️ Modifier</button><button class="btn btn-secondary" style="flex:1" onclick="ffSupprimer(' + jsq(cle) + ')">🗑️ Supprimer</button></div>' : '') +
+    '<button class="btn btn-secondary" style="margin-top:8px" onclick="fermerModalParam()">Fermer</button>');
+}
+function ffEditer(cle) {
+  var f = (cle && aoLire(cle)) || { args: [], questions: [] };
+  var ch = function(id, lib, v, ph) { return '<div class="form-group"><label class="form-label" for="' + id + '">' + lib + '</label><textarea class="form-input" id="' + id + '" rows="2" maxlength="300" placeholder="' + eh(ph) + '">' + escHtml(v || '') + '</textarea></div>'; };
+  var gammes = [...new Set((db.quizzes || []).map(function(q) { return q.gamme; }).concat(ffListe().map(function(x) { return x.gamme; })).filter(Boolean))].sort();
+  ouvrirModalParam('<div style="font-size:16px;font-weight:700;margin-bottom:14px">' + (cle ? 'Modifier la fiche flash' : 'Nouvelle fiche flash') + '</div>' +
+    '<div class="form-group"><label class="form-label" for="ff-produit">Produit *</label><input class="form-input" id="ff-produit" maxlength="120" placeholder="Même nom que dans les promos" value="' + eh(f.produit) + '" /></div>' +
+    '<div class="form-group"><label class="form-label" for="ff-gamme">Gamme</label><input class="form-input" id="ff-gamme" maxlength="80" list="ff-gammes" value="' + eh(f.gamme) + '" /><datalist id="ff-gammes">' + gammes.map(function(g) { return '<option value="' + eh(g) + '"></option>'; }).join('') + '</datalist></div>' +
+    ch('ff-a0', 'Argument 1 *', f.args[0], 'Ce que le client y gagne') + ch('ff-a1', 'Argument 2', f.args[1], '') + ch('ff-a2', 'Argument 3', f.args[2], '') +
+    ch('ff-q0', 'Question à poser 1', (f.questions || [])[0], 'Pour découvrir le besoin') + ch('ff-q1', 'Question à poser 2', (f.questions || [])[1], '') + ch('ff-e', 'Erreur à éviter', f.erreur, '') +
+    '<button class="btn btn-primary" onclick="ffEnregistrer(' + jsq(cle || '') + ')">💾 Enregistrer</button><button class="btn btn-secondary" style="margin-top:8px" onclick="fermerModalParam()">Annuler</button>');
+}
+function ffEnregistrer(cle) {
+  var v = function(id) { return document.getElementById(id).value.trim(); }, plein = function(l) { return l.map(v).filter(Boolean); };
+  var f = { produit: v('ff-produit'), gamme: v('ff-gamme'), args: plein(['ff-a0', 'ff-a1', 'ff-a2']), questions: plein(['ff-q0', 'ff-q1']), erreur: v('ff-e') };
+  if (!f.produit) { showToast('❌ Nom du produit requis'); return; }
+  if (!f.args.length) { showToast('❌ Au moins un argument requis'); return; }
+  aoSauver(cle || 'flash:' + Date.now().toString(36), f);
+  fermerModalParam(); ffRendre(); showToast('✅ Fiche enregistrée');
+}
+function ffSupprimer(cle) {
+  confirmerModal('Supprimer cette fiche flash ?', function() { aoSauver(cle, null); fermerModalParam(); ffRendre(); showToast('🗑️ Fiche supprimée'); });
+}
+
+(function() {
+  var _entre = onScreenEnter;
+  onScreenEnter = function(id) {
+    var r = _entre.apply(this, arguments);
+    if (id === 'screen-formations') { _ff.vue = 'docs'; ffRendre(); aoCharger(); }
+    if (id === 'screen-promos') { aoCharger(); if (aAcces('veille')) try { veilleCharger(false); } catch (e) {} }
+    return r;
+  };
+})();
+</script>
+<!-- ═══════ FIN AMÉLIORATIONS OUTILS ═══════ -->
+
 </body>
 </html>
